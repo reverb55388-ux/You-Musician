@@ -19,16 +19,20 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Label
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
@@ -36,7 +40,13 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.rounded.Close
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.material3.FilterChip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -75,6 +85,7 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.DuplicateGroup
 import com.example.data.model.ImportReport
+import com.example.data.model.MediaType
 import com.example.data.model.MusicCategories
 import com.example.data.model.PlaylistWithTracks
 import com.example.data.model.TrackEntity
@@ -192,16 +203,29 @@ fun TrackRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     SourceBadge(sourceType = track.sourceType)
-                    Text(
-                        text = track.category,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    MediaTypeBadge(mediaType = track.resolvedMediaType)
+                    if (!track.downloadable) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                        ) {
+                            Text(
+                                text = "20MB+",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
                     if (track.durationMs > 0L) {
                         Text(
-                            text = "• ${FormatUtils.formatDuration(track.durationMs)}",
+                            text = FormatUtils.formatDuration(track.durationMs),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else if (track.width > 0 && track.height > 0) {
+                        Text(
+                            text = "${track.width}×${track.height}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -322,6 +346,37 @@ fun SourceBadge(sourceType: String) {
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
         )
     }
+}
+
+@Composable
+fun MediaTypeBadge(mediaType: MediaType) {
+    val bgColor = when (mediaType) {
+        MediaType.AUDIO -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+        MediaType.MUSIC_VIDEO -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.8f)
+        MediaType.VIDEO -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.8f)
+        MediaType.VOICE -> MaterialTheme.colorScheme.surfaceVariant
+        MediaType.IMAGE -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+        MediaType.OTHER -> MaterialTheme.colorScheme.surfaceVariant
+    }
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = bgColor,
+    ) {
+        Text(
+            text = mediaType.shortBadge,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+        )
+    }
+}
+
+fun mediaTypeIcon(mediaType: MediaType) = when (mediaType) {
+    MediaType.AUDIO -> Icons.Filled.MusicNote
+    MediaType.MUSIC_VIDEO, MediaType.VIDEO -> Icons.Filled.Videocam
+    MediaType.VOICE -> Icons.Filled.Mic
+    MediaType.IMAGE -> Icons.Filled.Image
+    MediaType.OTHER -> Icons.Filled.Description
 }
 
 @Composable
@@ -700,36 +755,62 @@ fun TrackDetailsDialog(
     track: TrackEntity,
     onDismiss: () -> Unit,
 ) {
+    val context = LocalContext.current
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Track Metadata") },
+        title = { Text("Media Details") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                MetadataLine("Type", track.resolvedMediaType.label)
                 MetadataLine("Title", track.title)
                 MetadataLine("Artist", track.artist)
                 MetadataLine("Album", track.album)
                 MetadataLine("Country", track.country)
                 MetadataLine("Language", track.language)
                 MetadataLine("Genre", track.genre)
-                MetadataLine("Category", track.category)
                 MetadataLine("Source", track.sourceType)
                 if (track.originalFilename.isNotBlank()) {
                     MetadataLine("File Name", track.originalFilename)
                 }
-                MetadataLine("Duration", FormatUtils.formatDuration(track.durationMs))
+                if (track.durationMs > 0L) {
+                    MetadataLine("Duration", FormatUtils.formatDuration(track.durationMs))
+                }
+                if (track.width > 0 && track.height > 0) {
+                    MetadataLine("Resolution", "${track.width}×${track.height}")
+                }
                 MetadataLine("Format", track.mimeType)
                 MetadataLine("File Size", FormatUtils.formatFileSize(track.fileSizeBytes))
-                if (track.bitrateKbps > 0) MetadataLine("Bitrate", "${track.bitrateKbps} kbps")
-                if (track.sampleRateHz > 0) MetadataLine("Sample Rate", "${track.sampleRateHz} Hz")
+                if (track.caption.isNotBlank()) {
+                    MetadataLine("Caption", track.caption)
+                }
+                if (!track.downloadable && !track.streamWarning.isNullOrBlank()) {
+                    Text(
+                        text = track.streamWarning,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 MetadataLine("Plays", track.playCount.toString())
                 if (track.uploadedAt > 0L) {
                     MetadataLine("Uploaded", FormatUtils.formatTimestamp(track.uploadedAt))
                 }
-                MetadataLine("Added", FormatUtils.formatTimestamp(track.addedAt))
                 if (!track.telegramFileUniqueId.isNullOrBlank()) {
                     MetadataLine("TG Unique", track.telegramFileUniqueId.take(18))
                 }
-                MetadataLine("SHA-256", track.contentHash.take(16) + "…")
+                if (!track.telegramPostUrl.isNullOrBlank()) {
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(track.telegramPostUrl)))
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open in Telegram")
+                    }
+                }
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
@@ -746,6 +827,7 @@ fun EditMetadataDialog(
         country: String,
         language: String,
         genre: String,
+        mediaType: MediaType,
     ) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -755,14 +837,15 @@ fun EditMetadataDialog(
     var country by remember(track.id) { mutableStateOf(track.country) }
     var language by remember(track.id) { mutableStateOf(track.language) }
     var genre by remember(track.id) { mutableStateOf(track.genre) }
+    var mediaType by remember(track.id) { mutableStateOf(track.resolvedMediaType) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Edit Track Metadata") },
+        title = { Text("Edit Metadata") },
         text = {
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.height(340.dp),
+                modifier = Modifier.height(360.dp),
             ) {
                 item {
                     Text(
@@ -772,10 +855,21 @@ fun EditMetadataDialog(
                     )
                 }
                 item {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(MediaType.entries) { type ->
+                            FilterChip(
+                                selected = mediaType == type,
+                                onClick = { mediaType = type },
+                                label = { Text(type.label) },
+                            )
+                        }
+                    }
+                }
+                item {
                     OutlinedTextField(
                         value = title,
                         onValueChange = { title = it },
-                        label = { Text("Song Title") },
+                        label = { Text("Title") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("edit_meta_title"),
                     )
@@ -830,7 +924,7 @@ fun EditMetadataDialog(
         confirmButton = {
             TextButton(
                 onClick = {
-                    onSave(title, artist, album, country, language, genre)
+                    onSave(title, artist, album, country, language, genre, mediaType)
                     onDismiss()
                 },
                 modifier = Modifier.testTag("edit_meta_save_btn"),

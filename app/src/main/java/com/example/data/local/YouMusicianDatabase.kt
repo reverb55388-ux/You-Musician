@@ -16,7 +16,7 @@ import com.example.data.model.TrackEntity
  *
  * SAFETY GUARANTEE: Never call fallbackToDestructiveMigration().
  * Every schema change MUST provide an explicit Migration(oldVersion, newVersion)
- * so existing music, playlists, favorites, and sync logs are never deleted during updates.
+ * so existing music, videos, images, playlists, favorites, and sync logs are never deleted.
  */
 @Database(
     entities = [
@@ -25,7 +25,7 @@ import com.example.data.model.TrackEntity
         PlaylistTrackCrossRef::class,
         SyncLogEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class YouMusicianDatabase : RoomDatabase() {
@@ -34,10 +34,6 @@ abstract class YouMusicianDatabase : RoomDatabase() {
     companion object {
         const val DB_NAME = "you_musician.db"
 
-        /**
-         * Non-destructive migration from v1 to v2 adding Telegram catalog & organization fields.
-         * Preserves all existing tracks, playlists, favorites, play counts, and sync history.
-         */
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE tracks ADD COLUMN songId TEXT NOT NULL DEFAULT ''")
@@ -53,6 +49,22 @@ abstract class YouMusicianDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tracks ADD COLUMN mediaType TEXT NOT NULL DEFAULT 'AUDIO'")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN caption TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN width INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN height INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN lastPositionMs INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN telegramPostUrl TEXT")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN downloadable INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN streamWarning TEXT")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_tracks_mediaType ON tracks(mediaType)",
+                )
+            }
+        }
+
         @Volatile
         private var instance: YouMusicianDatabase? = null
 
@@ -63,7 +75,7 @@ abstract class YouMusicianDatabase : RoomDatabase() {
                     YouMusicianDatabase::class.java,
                     DB_NAME,
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { instance = it }
             }

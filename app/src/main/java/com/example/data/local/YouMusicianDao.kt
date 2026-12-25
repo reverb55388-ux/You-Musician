@@ -60,6 +60,7 @@ interface YouMusicianDao {
             language = :language,
             genre = :genre,
             category = :category,
+            mediaType = :mediaType,
             metadataFingerprint = :metadataFingerprint
         WHERE id = :trackId
         """,
@@ -73,8 +74,12 @@ interface YouMusicianDao {
         language: String,
         genre: String,
         category: String,
+        mediaType: String,
         metadataFingerprint: String,
     )
+
+    @Query("UPDATE tracks SET lastPositionMs = :positionMs WHERE id = :trackId")
+    suspend fun updateLastPosition(trackId: Long, positionMs: Long)
 
     @Query("UPDATE tracks SET playCount = playCount + 1, lastPlayedAt = :playedAt WHERE id = :trackId")
     suspend fun recordPlay(trackId: Long, playedAt: Long)

@@ -11,8 +11,30 @@ enum class TrackSource(val label: String) {
     TELEGRAM("Telegram"),
 }
 
+enum class MediaType(val label: String, val shortBadge: String) {
+    AUDIO("Audio", "AUDIO"),
+    MUSIC_VIDEO("Music Video", "MV"),
+    VIDEO("Video", "VIDEO"),
+    VOICE("Voice", "VOICE"),
+    IMAGE("Image", "IMG"),
+    OTHER("Attachment", "FILE");
+
+    val isAudioPlayable: Boolean
+        get() = this == AUDIO || this == VOICE
+
+    val isVideoPlayable: Boolean
+        get() = this == VIDEO || this == MUSIC_VIDEO
+
+    companion object {
+        fun fromRaw(raw: String?): MediaType {
+            val upper = raw?.trim()?.uppercase()?.replace(" ", "_").orEmpty()
+            return entries.firstOrNull { it.name == upper } ?: AUDIO
+        }
+    }
+}
+
 enum class SortOption(val label: String) {
-    RECENT_UPLOADED("Recently Uploaded"),
+    RECENT_UPLOADED("Recently Added"),
     RECENTLY_PLAYED("Recently Played"),
     TITLE("Song Title A–Z"),
     ARTIST("Artist A–Z"),
@@ -53,6 +75,10 @@ object MusicCategories {
         "Rock",
         "Jazz",
         "Live Session",
+        "Music Video",
+        "Video",
+        "Voice",
+        "Image",
         "Podcast",
         "Unknown",
     )

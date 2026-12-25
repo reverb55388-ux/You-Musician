@@ -1,13 +1,13 @@
 package com.example
 
 import android.content.Context
-import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
 import androidx.sqlite.db.SupportSQLiteDatabase
-import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.YouMusicianDatabase
+import com.example.data.model.MediaType
 import com.example.data.model.PlaylistEntity
 import com.example.data.model.PlaylistTrackCrossRef
 import com.example.data.model.TrackEntity
@@ -110,7 +110,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `manual metadata update persists country language and genre`() = runTest {
+    fun `manual metadata update persists country language genre and mediaType`() = runTest {
         val dao = db.youMusicianDao()
         val trackId = dao.insertTrack(
             TrackEntity(
@@ -136,6 +136,7 @@ class ExampleRobolectricTest {
             language = "Bangla",
             genre = "Acoustic",
             category = "Acoustic",
+            mediaType = "MUSIC_VIDEO",
             metadataFingerprint = "meta-updated",
         )
         val updated = dao.getTrackById(trackId)
@@ -144,11 +145,42 @@ class ExampleRobolectricTest {
         assertEquals("Bangladesh", updated.country)
         assertEquals("Bangla", updated.language)
         assertEquals("Acoustic", updated.genre)
+        assertEquals(MediaType.MUSIC_VIDEO, updated.resolvedMediaType)
+    }
+
+    @Test
+    fun `video resume position and media type resolution work properly`() = runTest {
+        val dao = db.youMusicianDao()
+        val videoId = dao.insertTrack(
+            TrackEntity(
+                title = "Official Live Clip",
+                artist = "You Musician",
+                album = "Sessions",
+                category = "Music Video",
+                mediaType = "MUSIC_VIDEO",
+                durationMs = 210_000L,
+                uri = "https://backend.example.com/api/tracks/vid1/stream",
+                sourceType = "TELEGRAM",
+                width = 1920,
+                height = 1080,
+                contentHash = "hash-vid-1",
+                metadataFingerprint = "meta-vid-1",
+            ),
+        )
+        dao.updateLastPosition(videoId, 42_500L)
+        val stored = dao.getTrackById(videoId)
+        assertNotNull(stored)
+        assertEquals(42_500L, stored!!.lastPositionMs)
+        assertTrue(stored.resolvedMediaType.isVideoPlayable)
+        assertEquals(MediaType.AUDIO, MediaType.fromRaw("UNKNOWN_TYPE"))
+        assertEquals(MediaType.MUSIC_VIDEO, MediaType.fromRaw("music video"))
+        assertEquals(MediaType.IMAGE, MediaType.fromRaw("image"))
+        assertEquals(MediaType.OTHER, MediaType.fromRaw("OTHER"))
     }
 
     @Test
     fun `migration 1 to 2 preserves existing v1 track rows`() {
-        val dbName = "migration_test_${System.currentTimeMillis()}.db"
+        val dbName = "migration_test_1_2_${System.currentTimeMillis()}.db"
         val config = SupportSQLiteOpenHelper.Configuration.builder(context)
             .name(dbName)
             .callback(object : SupportSQLiteOpenHelper.Callback(1) {
@@ -211,6 +243,84 @@ class ExampleRobolectricTest {
             assertEquals("Unknown", c.getString(3))
             assertEquals("", c.getString(4))
             assertEquals(0L, c.getLong(5))
+        }
+        helper.close()
+        context.deleteDatabase(dbName)
+    }
+
+    @Test
+    fun `migration 2 to 3 preserves existing v2 track rows`() {
+        val dbName = "migration_test_2_3_${System.currentTimeMillis()}.db"
+        val config = SupportSQLiteOpenHelper.Configuration.builder(context)
+            .name(dbName)
+            .callback(object : SupportSQLiteOpenHelper.Callback(2) {
+                override fun onCreate(db: SupportSQLiteDatabase) {
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS `tracks` (
+                            `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            `title` TEXT NOT NULL,
+                            `artist` TEXT NOT NULL,
+                            `album` TEXT NOT NULL,
+                            `country` TEXT NOT NULL DEFAULT 'Unknown',
+                            `language` TEXT NOT NULL DEFAULT 'Unknown',
+                            `genre` TEXT NOT NULL DEFAULT 'Unknown',
+                            `category` TEXT NOT NULL,
+                            `durationMs` INTEGER NOT NULL,
+                            `uri` TEXT NOT NULL,
+                            `sourceType` TEXT NOT NULL,
+                            `songId` TEXT NOT NULL DEFAULT '',
+                            `telegramFileId` TEXT,
+                            `telegramFileUniqueId` TEXT,
+                            `telegramMessageId` INTEGER,
+                            `originalFilename` TEXT NOT NULL DEFAULT '',
+                            `contentHash` TEXT NOT NULL,
+                            `metadataFingerprint` TEXT NOT NULL,
+                            `fileSizeBytes` INTEGER NOT NULL,
+                            `mimeType` TEXT NOT NULL,
+                            `artworkUri` TEXT,
+                            `isFavorite` INTEGER NOT NULL,
+                            `playCount` INTEGER NOT NULL,
+                            `lastPlayedAt` INTEGER,
+                            `uploadedAt` INTEGER NOT NULL DEFAULT 0,
+                            `addedAt` INTEGER NOT NULL,
+                            `bitrateKbps` INTEGER NOT NULL,
+                            `sampleRateHz` INTEGER NOT NULL
+                        )
+                        """.trimIndent(),
+                    )
+                    db.execSQL(
+                        """
+                        INSERT INTO tracks (
+                            title, artist, album, country, language, genre, category, durationMs, uri,
+                            sourceType, songId, contentHash, metadataFingerprint, fileSizeBytes, mimeType,
+                            isFavorite, playCount, uploadedAt, addedAt, bitrateKbps, sampleRateHz
+                        ) VALUES (
+                            'Existing Track', 'Existing Artist', 'Existing Album', 'Bangladesh', 'Bangla', 'Folk',
+                            'Folk', 215000, 'content://audio/v2', 'LOCAL', 'ym_v2', 'hash-v2', 'meta-v2',
+                            4096, 'audio/mpeg', 1, 9, 1710000000000, 1710000000000, 320, 44100
+                        )
+                        """.trimIndent(),
+                    )
+                }
+
+                override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+            })
+            .build()
+
+        val helper = FrameworkSQLiteOpenHelperFactory().create(config)
+        val sqliteDb = helper.writableDatabase
+        YouMusicianDatabase.MIGRATION_2_3.migrate(sqliteDb)
+
+        sqliteDb.query("SELECT title, mediaType, caption, width, height, lastPositionMs, downloadable FROM tracks").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("Existing Track", c.getString(0))
+            assertEquals("AUDIO", c.getString(1))
+            assertEquals("", c.getString(2))
+            assertEquals(0, c.getInt(3))
+            assertEquals(0, c.getInt(4))
+            assertEquals(0L, c.getLong(5))
+            assertEquals(1, c.getInt(6))
         }
         helper.close()
         context.deleteDatabase(dbName)

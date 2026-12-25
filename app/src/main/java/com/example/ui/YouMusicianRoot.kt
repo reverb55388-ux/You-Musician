@@ -21,15 +21,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
-import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LibraryMusic
-import androidx.compose.material.icons.outlined.QueueMusic
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -42,6 +42,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,14 +56,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import com.example.R
-import com.example.data.model.TrackEntity
-import com.example.ui.components.AddToPlaylistDialog
-import com.example.ui.components.CategoryPickerDialog
-import androidx.compose.runtime.DisposableEffect
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.R
+import com.example.data.model.MediaType
+import com.example.data.model.TrackEntity
+import com.example.ui.components.AddToPlaylistDialog
+import com.example.ui.components.CategoryPickerDialog
 import com.example.ui.components.DuplicateReviewDialog
 import com.example.ui.components.EditMetadataDialog
 import com.example.ui.components.ImportReportDialog
@@ -70,10 +71,13 @@ import com.example.ui.components.MiniPlayerBar
 import com.example.ui.components.TrackDetailsDialog
 import com.example.ui.screens.ChannelScreen
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.ImageViewerDialog
 import com.example.ui.screens.LibraryScreen
+import com.example.ui.screens.LibrarySubTab
 import com.example.ui.screens.NowPlayingScreen
 import com.example.ui.screens.PlaylistsScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.VideoPlayerScreen
 
 enum class AppTab(
     val labelRes: Int,
@@ -83,7 +87,7 @@ enum class AppTab(
 ) {
     HOME(R.string.nav_home, Icons.Filled.Home, Icons.Outlined.Home, "nav_home"),
     LIBRARY(R.string.nav_library, Icons.Filled.LibraryMusic, Icons.Outlined.LibraryMusic, "nav_library"),
-    PLAYLISTS(R.string.nav_playlists, Icons.Filled.QueueMusic, Icons.Outlined.QueueMusic, "nav_playlists"),
+    PLAYLISTS(R.string.nav_playlists, Icons.AutoMirrored.Filled.QueueMusic, Icons.AutoMirrored.Outlined.QueueMusic, "nav_playlists"),
     CHANNEL(R.string.nav_channel, Icons.Filled.CloudSync, Icons.Outlined.CloudSync, "nav_channel"),
 }
 
@@ -94,12 +98,15 @@ fun YouMusicianRoot(
 ) {
     val context = LocalContext.current
     var currentTab by remember { mutableStateOf(AppTab.HOME) }
+    var selectedLibrarySection by remember { mutableStateOf(LibrarySubTab.ALL_MEDIA) }
     var showSettings by remember { mutableStateOf(false) }
     var showDuplicateDialog by remember { mutableStateOf(false) }
     var trackForPlaylist by remember { mutableStateOf<TrackEntity?>(null) }
     var trackForCategory by remember { mutableStateOf<TrackEntity?>(null) }
     var trackForEdit by remember { mutableStateOf<TrackEntity?>(null) }
     var trackForDetails by remember { mutableStateOf<TrackEntity?>(null) }
+    var activeVideoTrack by remember { mutableStateOf<TrackEntity?>(null) }
+    var activeImageTrack by remember { mutableStateOf<TrackEntity?>(null) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -114,7 +121,7 @@ fun YouMusicianRoot(
 
     val snackbarHostState = remember { SnackbarHostState() }
 
-    val audioPickerLauncher = rememberLauncherForActivityResult(
+    val mediaPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
         if (uris.isNotEmpty()) {
@@ -146,8 +153,30 @@ fun YouMusicianRoot(
         }
     }
 
-    val launchAudioImport = {
-        audioPickerLauncher.launch(arrayOf("audio/*"))
+    val launchMediaImport = {
+        mediaPickerLauncher.launch(arrayOf("audio/*", "video/*", "image/*"))
+    }
+
+    val openMediaItem: (TrackEntity, List<TrackEntity>) -> Unit = { track, contextList ->
+        when (track.resolvedMediaType) {
+            MediaType.AUDIO, MediaType.VOICE -> viewModel.playTrack(track, contextList)
+            MediaType.MUSIC_VIDEO, MediaType.VIDEO -> {
+                viewModel.pauseAudioIfPlaying()
+                activeVideoTrack = track
+            }
+            MediaType.IMAGE -> activeImageTrack = track
+            MediaType.OTHER -> trackForDetails = track
+        }
+    }
+
+    val isFullScreenOverlayOpen = uiState.isNowPlayingOpen || activeVideoTrack != null || activeImageTrack != null
+
+    // Keep favorite state inside active image/video overlays synced with Room updates
+    val liveVideoTrack = activeVideoTrack?.let { selected ->
+        uiState.tracks.firstOrNull { it.id == selected.id } ?: selected
+    }
+    val liveImageTrack = activeImageTrack?.let { selected ->
+        uiState.tracks.firstOrNull { it.id == selected.id } ?: selected
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -158,9 +187,9 @@ fun YouMusicianRoot(
             containerColor = MaterialTheme.colorScheme.background,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             floatingActionButton = {
-                if (!showSettings && currentTab == AppTab.LIBRARY && !uiState.isNowPlayingOpen) {
+                if (!showSettings && currentTab == AppTab.LIBRARY && !isFullScreenOverlayOpen) {
                     FloatingActionButton(
-                        onClick = launchAudioImport,
+                        onClick = launchMediaImport,
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier
@@ -172,7 +201,7 @@ fun YouMusicianRoot(
                 }
             },
             bottomBar = {
-                if (!useRail && !uiState.isNowPlayingOpen) {
+                if (!useRail && !isFullScreenOverlayOpen) {
                     Column {
                         uiState.currentTrack?.let { current ->
                             Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
@@ -216,7 +245,7 @@ fun YouMusicianRoot(
             },
         ) { innerPadding ->
             Row(modifier = Modifier.fillMaxSize().padding(top = innerPadding.calculateTopPadding())) {
-                if (useRail && !showSettings && !uiState.isNowPlayingOpen) {
+                if (useRail && !showSettings && !isFullScreenOverlayOpen) {
                     NavigationRail(
                         containerColor = MaterialTheme.colorScheme.surface,
                         modifier = Modifier.fillMaxHeight(),
@@ -263,17 +292,20 @@ fun YouMusicianRoot(
                                 AppTab.HOME -> HomeScreen(
                                     uiState = uiState,
                                     bottomContentPadding = contentPadding,
-                                    onImportClick = launchAudioImport,
+                                    onImportClick = launchMediaImport,
                                     onSyncChannelClick = viewModel::syncTelegramChannel,
                                     onOpenChannelTab = { currentTab = AppTab.CHANNEL },
-                                    onOpenLibraryCategory = { cat ->
-                                        viewModel.selectCategory(cat)
+                                    onOpenLibrarySection = { section ->
+                                        selectedLibrarySection = section
                                         currentTab = AppTab.LIBRARY
                                     },
                                     onOpenSettings = { showSettings = true },
-                                    onOpenSearch = { currentTab = AppTab.LIBRARY },
-                                    onPlayTrack = viewModel::playTrack,
-                                    onPlayAllShuffle = { viewModel.playAll(uiState.tracks, shuffle = true) },
+                                    onOpenSearch = {
+                                        selectedLibrarySection = LibrarySubTab.ALL_MEDIA
+                                        currentTab = AppTab.LIBRARY
+                                    },
+                                    onOpenMedia = openMediaItem,
+                                    onPlayAllShuffle = { viewModel.playAll(uiState.allMusicItems, shuffle = true) },
                                     onToggleFavorite = viewModel::toggleFavorite,
                                     onEnqueueNext = viewModel::enqueueNext,
                                     onAddToPlaylist = { trackForPlaylist = it },
@@ -285,15 +317,17 @@ fun YouMusicianRoot(
 
                                 AppTab.LIBRARY -> LibraryScreen(
                                     uiState = uiState,
+                                    selectedSection = selectedLibrarySection,
+                                    onSelectSection = { selectedLibrarySection = it },
                                     bottomContentPadding = contentPadding,
                                     onQueryChange = viewModel::updateSearchQuery,
                                     onSelectCategory = viewModel::selectCategory,
                                     onSelectSort = viewModel::updateSortOption,
-                                    onImportClick = launchAudioImport,
+                                    onImportClick = launchMediaImport,
                                     onOpenChannelTab = { currentTab = AppTab.CHANNEL },
                                     onOpenPlaylistsTab = { currentTab = AppTab.PLAYLISTS },
                                     onOpenDuplicates = { showDuplicateDialog = true },
-                                    onPlayTrack = viewModel::playTrack,
+                                    onOpenMedia = openMediaItem,
                                     onPlayAll = viewModel::playAll,
                                     onToggleFavorite = viewModel::toggleFavorite,
                                     onEnqueueNext = viewModel::enqueueNext,
@@ -312,7 +346,7 @@ fun YouMusicianRoot(
                                     onDeletePlaylist = viewModel::deletePlaylist,
                                     onAddTrackToPlaylist = viewModel::addTrackToPlaylist,
                                     onRemoveTrackFromPlaylist = viewModel::removeTrackFromPlaylist,
-                                    onPlayTrack = viewModel::playTrack,
+                                    onPlayTrack = openMediaItem,
                                     onPlayAll = viewModel::playAll,
                                     onToggleFavorite = viewModel::toggleFavorite,
                                     onEnqueueNext = viewModel::enqueueNext,
@@ -334,7 +368,7 @@ fun YouMusicianRoot(
                             }
                         }
 
-                        if (useRail && !uiState.isNowPlayingOpen) {
+                        if (useRail && !isFullScreenOverlayOpen) {
                             uiState.currentTrack?.let { current ->
                                 Box(
                                     modifier = Modifier
@@ -361,7 +395,7 @@ fun YouMusicianRoot(
         }
 
         AnimatedVisibility(
-            visible = uiState.isNowPlayingOpen && uiState.currentTrack != null,
+            visible = uiState.isNowPlayingOpen && uiState.currentTrack != null && activeVideoTrack == null && activeImageTrack == null,
             enter = slideInVertically { it },
             exit = slideOutVertically { it },
         ) {
@@ -379,6 +413,37 @@ fun YouMusicianRoot(
                 onJumpToQueueTrack = viewModel::jumpToQueueTrack,
                 onSelectEqPreset = viewModel::setEqualizerPreset,
             )
+        }
+
+        AnimatedVisibility(
+            visible = liveVideoTrack != null,
+            enter = slideInVertically { it },
+            exit = slideOutVertically { it },
+        ) {
+            liveVideoTrack?.let { video ->
+                VideoPlayerScreen(
+                    track = video,
+                    fallbackTelegramUrl = uiState.preferences.telegramChannelInviteUrl,
+                    onSavePosition = viewModel::saveVideoPosition,
+                    onToggleFavorite = { viewModel.toggleFavorite(video) },
+                    onDismiss = { activeVideoTrack = null },
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = liveImageTrack != null,
+            enter = slideInVertically { it },
+            exit = slideOutVertically { it },
+        ) {
+            liveImageTrack?.let { image ->
+                ImageViewerDialog(
+                    track = image,
+                    fallbackTelegramUrl = uiState.preferences.telegramChannelInviteUrl,
+                    onToggleFavorite = { viewModel.toggleFavorite(image) },
+                    onDismiss = { activeImageTrack = null },
+                )
+            }
         }
     }
 
@@ -415,7 +480,7 @@ fun YouMusicianRoot(
     trackForEdit?.let { track ->
         EditMetadataDialog(
             track = track,
-            onSave = { title, artist, album, country, language, genre ->
+            onSave = { title, artist, album, country, language, genre, mediaType ->
                 viewModel.editTrackMetadata(
                     track = track,
                     title = title,
@@ -424,6 +489,7 @@ fun YouMusicianRoot(
                     country = country,
                     language = language,
                     genre = genre,
+                    mediaType = mediaType,
                 )
             },
             onDismiss = { trackForEdit = null },

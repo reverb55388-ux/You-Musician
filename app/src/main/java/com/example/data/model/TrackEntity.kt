@@ -12,6 +12,7 @@ import androidx.room.PrimaryKey
         Index(value = ["telegramFileUniqueId"]),
         Index(value = ["category"]),
         Index(value = ["isFavorite"]),
+        Index(value = ["mediaType"]),
     ],
 )
 data class TrackEntity(
@@ -24,6 +25,14 @@ data class TrackEntity(
     val country: String = "Unknown",
     val language: String = "Unknown",
     val genre: String = "Unknown",
+    val mediaType: String = MediaType.AUDIO.name,
+    val caption: String = "",
+    val width: Int = 0,
+    val height: Int = 0,
+    val lastPositionMs: Long = 0L,
+    val telegramPostUrl: String? = null,
+    val downloadable: Boolean = true,
+    val streamWarning: String? = null,
     val originalFilename: String = "",
     val durationMs: Long,
     val uri: String,
@@ -43,4 +52,7 @@ data class TrackEntity(
     val addedAt: Long = System.currentTimeMillis(),
     val bitrateKbps: Int = 0,
     val sampleRateHz: Int = 0,
-)
+) {
+    val resolvedMediaType: MediaType
+        get() = MediaType.fromRaw(mediaType)
+}

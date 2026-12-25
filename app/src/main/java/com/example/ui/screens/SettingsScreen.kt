@@ -311,7 +311,7 @@ fun SettingsScreen(
                         color = Color.White,
                     )
                     Text(
-                        "Configure sync in Channel tab",
+                        "@YouMusicianLibrary • Open in Telegram",
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White.copy(alpha = 0.88f),
                     )

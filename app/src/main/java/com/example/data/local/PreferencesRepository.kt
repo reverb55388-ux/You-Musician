@@ -32,7 +32,7 @@ data class AppPreferences(
     val shuffleEnabled: Boolean = false,
 ) {
     companion object {
-        const val DEFAULT_CHANNEL_INVITE = "https://t.me/+Y_GvDWD52Fg1MDk1"
+        const val DEFAULT_CHANNEL_INVITE = "https://t.me/YouMusicianLibrary"
     }
 }
 

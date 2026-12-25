@@ -21,6 +21,7 @@ interface TelegramBackendApi {
 
     @GET("api/tracks")
     suspend fun getTracks(
+        @Query("mediaType") mediaType: String? = null,
         @Query("category") category: String? = null,
         @Query("country") country: String? = null,
         @Query("language") language: String? = null,

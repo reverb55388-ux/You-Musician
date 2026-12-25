@@ -7,6 +7,7 @@ import com.example.data.import.DuplicateDetector
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.YouMusicianDao
 import com.example.data.model.ImportReport
+import com.example.data.model.MediaType
 import com.example.data.model.MusicCategories
 import com.example.data.model.PlaylistEntity
 import com.example.data.model.PlaylistTrackCrossRef
@@ -44,9 +45,13 @@ class MusicRepository(
         dao.updateCategory(trackId, category.trim().ifBlank { MusicCategories.UNKNOWN })
     }
 
+    suspend fun saveLastPosition(trackId: Long, positionMs: Long) {
+        dao.updateLastPosition(trackId, positionMs.coerceAtLeast(0L))
+    }
+
     /**
-     * Updates track metadata locally right away (never loses user edits) and performs a
-     * best-effort PATCH to the backend catalog when connected.
+     * Updates item metadata and mediaType locally right away and performs a best-effort
+     * PATCH to the backend catalog when connected.
      */
     suspend fun editTrackMetadata(
         track: TrackEntity,
@@ -56,6 +61,7 @@ class MusicRepository(
         country: String,
         language: String,
         genre: String,
+        mediaType: MediaType = track.resolvedMediaType,
     ): Boolean = withContext(Dispatchers.IO) {
         val safeTitle = title.trim().ifBlank { MusicCategories.UNKNOWN }
         val safeArtist = artist.trim().ifBlank { MusicCategories.UNKNOWN }
@@ -79,6 +85,7 @@ class MusicRepository(
             language = safeLanguage,
             genre = safeGenre,
             category = safeCategory,
+            mediaType = mediaType.name,
             metadataFingerprint = fp,
         )
 
@@ -99,6 +106,7 @@ class MusicRepository(
                     language = safeLanguage,
                     genre = safeGenre,
                     category = safeCategory,
+                    mediaType = mediaType.name,
                 ),
             ).ok
         }.getOrDefault(false)
@@ -135,7 +143,6 @@ class MusicRepository(
     }
 
     suspend fun deletePlaylist(playlistId: Long) {
-        // Deletes only playlist and cross-refs; tracks remain safely intact in the library.
         dao.deletePlaylistById(playlistId)
     }
 
@@ -159,10 +166,12 @@ class MusicRepository(
         val existingUnique = candidate.telegramFileUniqueId?.let { dao.findByTelegramFileUniqueId(it) }
         val existingHash = dao.findByContentHash(candidate.contentHash)
         val existingTg = candidate.telegramFileId?.let { dao.findByTelegramFileId(it) }
-        val existingMeta = dao.findByMetadataFingerprint(candidate.metadataFingerprint)
+        // Don't collapse distinct images/attachments sharing generic captions
+        val isGenericVisual = candidate.resolvedMediaType == MediaType.IMAGE || candidate.resolvedMediaType == MediaType.OTHER
+        val existingMeta = if (isGenericVisual) null else dao.findByMetadataFingerprint(candidate.metadataFingerprint)
         val result = DuplicateDetector.evaluate(
             contentHash = candidate.contentHash,
-            metadataFingerprint = candidate.metadataFingerprint,
+            metadataFingerprint = if (isGenericVisual) "" else candidate.metadataFingerprint,
             telegramFileId = candidate.telegramFileId,
             existingByHash = existingHash,
             existingByTelegramId = existingTg,
@@ -226,7 +235,7 @@ class MusicRepository(
                 skippedDuplicates = exactDupes + metaDupes,
                 failedCount = failed,
                 status = status,
-                message = "Imported $imported track(s), skipped ${exactDupes + metaDupes} duplicate(s).",
+                message = "Imported $imported media item(s), skipped ${exactDupes + metaDupes} duplicate(s).",
             ),
         )
 
@@ -237,7 +246,7 @@ class MusicRepository(
             failedCount = failed,
             skippedItems = skippedNames,
             failedItems = failedNames,
-            sourceLabel = "Device Audio Import",
+            sourceLabel = "Device Media Import",
         )
     }
 
@@ -279,11 +288,6 @@ class MusicRepository(
             val failedNames = mutableListOf<String>()
 
             for (dto in response.tracks) {
-                if (!dto.downloadable) {
-                    failed++
-                    failedNames.add("${dto.title} (${dto.warning ?: "Exceeds 20 MB Telegram limit"})")
-                    continue
-                }
                 val safeStream = SecurityValidator.sanitizeStreamUrl(prefs.backendBaseUrl, dto.streamUrl)
                 if (safeStream == null) {
                     failed++
@@ -291,6 +295,7 @@ class MusicRepository(
                     continue
                 }
                 val durationMs = dto.durationSec.coerceAtLeast(0L) * 1000L
+                val safeMediaType = MediaType.fromRaw(dto.mediaType)
                 val safeTitle = dto.title.trim().ifBlank { MusicCategories.UNKNOWN }
                 val safeArtist = dto.artist.trim().ifBlank { MusicCategories.UNKNOWN }
                 val safeAlbum = dto.album.trim().ifBlank { MusicCategories.UNKNOWN }
@@ -300,7 +305,7 @@ class MusicRepository(
                 val safeCategory = dto.category.trim().takeIf { it.isNotBlank() && it != MusicCategories.UNKNOWN }
                     ?: safeGenre.takeIf { it != MusicCategories.UNKNOWN }
                     ?: safeLanguage.takeIf { it != MusicCategories.UNKNOWN }
-                    ?: MusicCategories.UNKNOWN
+                    ?: safeMediaType.label
 
                 val fileUniqueId = dto.fileUniqueId?.trim()?.takeIf { it.isNotBlank() }
                 val contentHash = dto.contentHash?.takeIf { it.isNotBlank() }
@@ -310,17 +315,19 @@ class MusicRepository(
                     safeArtist,
                     durationMs,
                 )
-                val rawArt = dto.coverUrl ?: dto.artworkUrl
+                val rawArt = dto.coverUrl ?: dto.artworkUrl ?: if (safeMediaType == MediaType.IMAGE) dto.streamUrl else null
                 val safeArt = rawArt?.let { art ->
                     SecurityValidator.sanitizeStreamUrl(prefs.backendBaseUrl, art)
                         ?: art.takeIf { SecurityValidator.isSafeExternalHttpsUrl(it) }
                 }
+                val safePostUrl = dto.telegramPostUrl?.takeIf { SecurityValidator.isSafeExternalHttpsUrl(it) }
                 val uploadedAt = when {
                     dto.uploadedAt > 0L -> dto.uploadedAt
                     dto.postedAt > 0L -> dto.postedAt
                     else -> System.currentTimeMillis()
                 }
 
+                // Store even >20 MB items so they appear with a clear warning & Open in Telegram fallback.
                 val entity = TrackEntity(
                     songId = dto.songId.trim(),
                     title = safeTitle,
@@ -330,6 +337,13 @@ class MusicRepository(
                     country = safeCountry,
                     language = safeLanguage,
                     genre = safeGenre,
+                    mediaType = safeMediaType.name,
+                    caption = dto.caption.trim(),
+                    width = dto.width.coerceAtLeast(0),
+                    height = dto.height.coerceAtLeast(0),
+                    telegramPostUrl = safePostUrl,
+                    downloadable = dto.downloadable,
+                    streamWarning = dto.warning?.trim()?.takeIf { it.isNotBlank() },
                     originalFilename = dto.originalFilename.trim(),
                     durationMs = durationMs,
                     uri = safeStream,
@@ -346,7 +360,12 @@ class MusicRepository(
                 )
 
                 when (insertTrackWithDuplicateCheck(entity, skipDuplicates = prefs.skipDuplicatesOnImport)) {
-                    is DuplicateCheckResult.Unique -> imported++
+                    is DuplicateCheckResult.Unique -> {
+                        imported++
+                        if (!dto.downloadable && !dto.warning.isNullOrBlank()) {
+                            failedNames.add("${entity.title} (${dto.warning})")
+                        }
+                    }
                     is DuplicateCheckResult.TelegramFileDuplicate,
                     is DuplicateCheckResult.ExactHashDuplicate -> {
                         exactDupes++
@@ -367,7 +386,7 @@ class MusicRepository(
                         skippedDuplicates = exactDupes + metaDupes,
                         failedCount = failed,
                         status = if (failed == 0) "SUCCESS" else "PARTIAL",
-                        message = "Synced $imported new track(s) from channel, skipped ${exactDupes + metaDupes} duplicate(s).",
+                        message = "Synced $imported new item(s) from YOU MUSICIAN LIBRARY, skipped ${exactDupes + metaDupes} duplicate(s).",
                     ),
                 )
             }
@@ -379,7 +398,7 @@ class MusicRepository(
                 failedCount = failed,
                 skippedItems = skippedNames,
                 failedItems = failedNames,
-                sourceLabel = "You Musician Telegram Channel",
+                sourceLabel = "YOU MUSICIAN LIBRARY",
             )
         }.onFailure { err ->
             if (!silent) {

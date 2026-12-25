@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.example.data.model.MediaType
 import com.example.data.model.TrackEntity
 import com.example.data.model.TrackSource
 import kotlinx.coroutines.Dispatchers
@@ -17,13 +18,14 @@ data class ExtractedAudioMetadata(
 )
 
 /**
- * Extracts real metadata, artwork thumbnails, and SHA-256 duplicate hashes from SAF audio URIs.
+ * Extracts real metadata, thumbnails, media type, and SHA-256 duplicate hashes from SAF URIs
+ * (supports audio, video, and image files).
  */
 class AudioMetadataExtractor(private val context: Context) {
 
     suspend fun extractFromUri(uri: Uri): ExtractedAudioMetadata = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
-        var displayName = "Untitled Track"
+        var displayName = "Unknown"
         var fileSizeBytes = 0L
 
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
@@ -40,6 +42,7 @@ class AudioMetadataExtractor(private val context: Context) {
         }
 
         val mimeType = resolver.getType(uri) ?: "audio/mpeg"
+        val mediaType = detectMediaType(mimeType, displayName)
         var rawTitle: String? = null
         var rawArtist: String? = null
         var rawAlbum: String? = null
@@ -47,25 +50,31 @@ class AudioMetadataExtractor(private val context: Context) {
         var durationMs = 0L
         var bitrateKbps = 0
         var sampleRateHz = 0
+        var width = 0
+        var height = 0
         var embeddedArtBytes: ByteArray? = null
 
-        val retriever = MediaMetadataRetriever()
-        try {
-            retriever.setDataSource(context, uri)
-            rawTitle = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
-            rawArtist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
-                ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)
-            rawAlbum = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
-            rawGenre = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)
-            durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            val rawBitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0
-            bitrateKbps = if (rawBitrate > 0) rawBitrate / 1000 else 0
-            sampleRateHz = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)?.toIntOrNull() ?: 0
-            embeddedArtBytes = retriever.embeddedPicture
-        } catch (_: Exception) {
-            // Fall back cleanly to filename metadata if container metadata is incomplete.
-        } finally {
-            runCatching { retriever.release() }
+        if (mediaType.isAudioPlayable || mediaType.isVideoPlayable) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, uri)
+                rawTitle = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                rawArtist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                    ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)
+                rawAlbum = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
+                rawGenre = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)
+                durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                val rawBitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0
+                bitrateKbps = if (rawBitrate > 0) rawBitrate / 1000 else 0
+                sampleRateHz = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)?.toIntOrNull() ?: 0
+                width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                embeddedArtBytes = retriever.embeddedPicture
+            } catch (_: Exception) {
+                // Fall back cleanly to filename metadata when container tags are absent.
+            } finally {
+                runCatching { retriever.release() }
+            }
         }
 
         val parsed = FilenameMetadataParser.parse(displayName, rawGenre)
@@ -73,7 +82,13 @@ class AudioMetadataExtractor(private val context: Context) {
         val artist = rawArtist?.trim()?.takeIf { it.isNotBlank() } ?: parsed.artist
         val album = rawAlbum?.trim()?.takeIf { it.isNotBlank() } ?: "Unknown"
         val genre = rawGenre?.trim()?.takeIf { it.isNotBlank() } ?: "Unknown"
-        val category = if (genre != "Unknown") genre else FilenameMetadataParser.inferCategory(rawGenre, "$title $artist")
+        val category = when {
+            genre != "Unknown" -> genre
+            mediaType == MediaType.VIDEO -> "Video"
+            mediaType == MediaType.MUSIC_VIDEO -> "Music Video"
+            mediaType == MediaType.IMAGE -> "Image"
+            else -> FilenameMetadataParser.inferCategory(rawGenre, "$title $artist")
+        }
 
         val contentHash = runCatching {
             resolver.openInputStream(uri)?.use { stream ->
@@ -83,8 +98,10 @@ class AudioMetadataExtractor(private val context: Context) {
 
         val metadataFingerprint = DuplicateDetector.computeMetadataFingerprint(title, artist, durationMs)
 
-        val artworkUri = embeddedArtBytes?.let { bytes ->
-            saveArtworkCache(contentHash, bytes)
+        val artworkUri = when {
+            mediaType == MediaType.IMAGE -> uri.toString()
+            embeddedArtBytes != null -> saveArtworkCache(contentHash, embeddedArtBytes)
+            else -> null
         }
 
         val track = TrackEntity(
@@ -95,6 +112,9 @@ class AudioMetadataExtractor(private val context: Context) {
             country = "Unknown",
             language = "Unknown",
             genre = genre,
+            mediaType = mediaType.name,
+            width = width,
+            height = height,
             originalFilename = displayName,
             durationMs = durationMs.coerceAtLeast(0L),
             uri = uri.toString(),
@@ -109,6 +129,20 @@ class AudioMetadataExtractor(private val context: Context) {
             sampleRateHz = sampleRateHz,
         )
         ExtractedAudioMetadata(track = track, displayFileName = displayName)
+    }
+
+    private fun detectMediaType(mimeType: String, fileName: String): MediaType {
+        val mime = mimeType.lowercase()
+        val lower = fileName.lowercase()
+        return when {
+            mime.startsWith("image/") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") || lower.endsWith(".webp") -> MediaType.IMAGE
+            mime.startsWith("video/") || lower.endsWith(".mp4") || lower.endsWith(".mkv") || lower.endsWith(".mov") -> {
+                if (lower.contains("music video") || lower.contains("_mv") || lower.contains("#mv")) MediaType.MUSIC_VIDEO
+                else MediaType.VIDEO
+            }
+            mime.startsWith("audio/") || lower.endsWith(".mp3") || lower.endsWith(".m4a") || lower.endsWith(".flac") || lower.endsWith(".wav") || lower.endsWith(".ogg") || lower.endsWith(".aac") -> MediaType.AUDIO
+            else -> MediaType.OTHER
+        }
     }
 
     private fun saveArtworkCache(hash: String, bytes: ByteArray): String? {

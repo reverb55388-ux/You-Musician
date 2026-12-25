@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
@@ -78,6 +79,13 @@ fun ChannelScreen(
     var validationError by remember { mutableStateOf<String?>(null) }
     val connectedInfo = (uiState.connectionStatus as? ConnectionStatus.Connected)?.info
 
+    val audioCount = connectedInfo?.countsByType?.get("AUDIO") ?: uiState.audioItems.size
+    val mvCount = connectedInfo?.countsByType?.get("MUSIC_VIDEO") ?: uiState.musicVideoItems.size
+    val videoCount = connectedInfo?.countsByType?.get("VIDEO") ?: uiState.videoItems.size
+    val voiceCount = connectedInfo?.countsByType?.get("VOICE") ?: uiState.voiceItems.size
+    val imageCount = connectedInfo?.countsByType?.get("IMAGE") ?: uiState.imageItems.size
+    val otherCount = connectedInfo?.countsByType?.get("OTHER") ?: uiState.otherItems.size
+
     LazyColumn(
         contentPadding = PaddingValues(
             start = 16.dp,
@@ -90,11 +98,11 @@ fun ChannelScreen(
     ) {
         item {
             Text(
-                text = "You Musician Channel",
+                text = "YOU MUSICIAN LIBRARY",
                 style = MaterialTheme.typography.headlineLarge,
             )
             Text(
-                text = "Private archive synced via @YouMusician_bot",
+                text = "Primary Telegram media library synced via @YouMusician_bot",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -138,13 +146,13 @@ fun ChannelScreen(
 
                     ConnectionStatusBanner(status = uiState.connectionStatus)
 
-                    // Sync metrics summary row
+                    // Overview metrics row
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         MetricTile(
-                            label = "Songs",
+                            label = "Total Media",
                             value = (connectedInfo?.trackCount ?: uiState.tracks.size).toString(),
                             modifier = Modifier.weight(1f),
                         )
@@ -159,6 +167,24 @@ fun ChannelScreen(
                             isAlert = (connectedInfo?.failedCount ?: 0) > 0,
                             modifier = Modifier.weight(1f),
                         )
+                    }
+
+                    // Media breakdown by type
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        MetricTile("Audio", audioCount.toString(), modifier = Modifier.weight(1f))
+                        MetricTile("MV", mvCount.toString(), modifier = Modifier.weight(1f))
+                        MetricTile("Video", videoCount.toString(), modifier = Modifier.weight(1f))
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        MetricTile("Voice", voiceCount.toString(), modifier = Modifier.weight(1f))
+                        MetricTile("Images", imageCount.toString(), modifier = Modifier.weight(1f))
+                        MetricTile("Other", otherCount.toString(), modifier = Modifier.weight(1f))
                     }
 
                     if (connectedInfo != null) {
@@ -206,7 +232,7 @@ fun ChannelScreen(
                         ) {
                             Icon(Icons.AutoMirrored.Filled.OpenInNew, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Telegram", maxLines = 1)
+                            Text("Open Channel", maxLines = 1)
                         }
                     }
 
@@ -258,7 +284,7 @@ fun ChannelScreen(
             }
         }
 
-        // Admin setup requirement warning
+        // Public URL vs. Bot API admin access requirement
         item {
             Surface(
                 shape = RoundedCornerShape(18.dp),
@@ -279,11 +305,45 @@ fun ChannelScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("Bot Administrator Required", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            text = "The private invite link alone does not grant bot access. Add @YouMusician_bot as an Administrator inside your private Telegram channel so new uploads are delivered to your backend webhook.",
+                            text = "Even though https://t.me/YouMusicianLibrary is a public channel, Telegram's Bot API does not allow streaming or receiving channel posts from a URL alone. Add @YouMusician_bot as an Administrator inside YOU MUSICIAN LIBRARY so new audio, videos, voice notes, and images sync automatically without web scraping.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                }
+            }
+        }
+
+        // Two supported sync workflows
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Filled.CloudUpload,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Two Supported Sync Workflows", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Text(
+                        text = "Workflow A — Initial Import (Older Posts):\n" +
+                            "Bots cannot read historical channel messages directly. Export authorized channel metadata as JSON and submit it to your backend's POST /api/tracks/batch-import endpoint.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "Workflow B — Automatic New Upload Sync:\n" +
+                            "Once @YouMusician_bot is an Admin and your HTTPS webhook is registered, every new post (audio, music video, video, voice note, image, or document) appears in this app automatically without rebuilding the APK.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
@@ -307,7 +367,7 @@ fun ChannelScreen(
                         Text("Secure Backend Proxy", style = MaterialTheme.typography.titleMedium)
                     }
                     Text(
-                        text = "Enter your deployed HTTPS backend URL (/backend v2.0). Never enter your Telegram Bot Token here — keep TELEGRAM_BOT_TOKEN and TELEGRAM_WEBHOOK_SECRET strictly in server environment variables.",
+                        text = "Enter your deployed HTTPS backend URL (/backend v2.1). Never enter your Telegram Bot Token here — keep TELEGRAM_BOT_TOKEN and TELEGRAM_WEBHOOK_SECRET strictly in server environment variables.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -332,7 +392,7 @@ fun ChannelScreen(
                         value = clientKeyInput,
                         onValueChange = { clientKeyInput = it },
                         label = { Text("Client API Key (CLIENT_API_KEY)") },
-                        placeholder = { Text("Protects your private channel catalog") },
+                        placeholder = { Text("Protects your channel catalog & media stream") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier
@@ -388,9 +448,8 @@ fun ChannelScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("Telegram & Hosting Limits", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            text = "• Standard Bot API streaming limit: 20 MB per audio file.\n" +
-                                "• Bots only receive new posts after being added; use the backend's /api/tracks/batch-import endpoint for older tracks.\n" +
-                                "• Free-tier hosts may sleep when idle, reset ephemeral disks without a volume, and enforce monthly bandwidth limits.",
+                            text = "• Standard Bot API streaming limit: 20 MB per file. Larger videos remain listed with an Open in Telegram button.\n" +
+                                "• Streaming requires a self-hosted HTTPS backend; free-tier hosts may sleep when idle, reset ephemeral storage, and enforce monthly bandwidth limits.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -514,7 +573,7 @@ private fun MetricTile(
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+            modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
         ) {
             Text(
                 text = value,
@@ -525,6 +584,7 @@ private fun MetricTile(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
             )
         }
     }
@@ -536,7 +596,7 @@ private fun ConnectionStatusBanner(status: ConnectionStatus) {
         ConnectionStatus.NotConfigured -> Quadruple(
             Icons.Filled.CloudOff,
             "Backend Not Configured",
-            "Save your HTTPS backend URL and Client API Key below to sync from @YouMusician_bot.",
+            "Save your HTTPS backend URL and Client API Key below to sync from @YouMusicianLibrary.",
             MaterialTheme.colorScheme.onSurfaceVariant,
         )
         ConnectionStatus.Checking -> Quadruple(
@@ -547,8 +607,8 @@ private fun ConnectionStatusBanner(status: ConnectionStatus) {
         )
         is ConnectionStatus.Connected -> Quadruple(
             Icons.Filled.CheckCircle,
-            "Connected • ${status.info.channelTitle.ifBlank { "You Musician" }}",
-            "${status.info.trackCount} song(s) indexed • ${status.info.fileSizeLimitMb} MB Bot API limit.",
+            "Connected • ${status.info.channelTitle.ifBlank { "YOU MUSICIAN LIBRARY" }}",
+            "${status.info.trackCount} item(s) indexed • ${status.info.fileSizeLimitMb} MB Bot API limit.",
             MaterialTheme.colorScheme.secondary,
         )
         is ConnectionStatus.Error -> Quadruple(

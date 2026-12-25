@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,13 +19,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FileCopy
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
@@ -50,11 +55,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.example.R
+import com.example.data.model.MediaType
 import com.example.data.model.MusicCategories
 import com.example.data.model.SortOption
 import com.example.data.model.TrackEntity
@@ -63,18 +74,29 @@ import com.example.ui.components.EmptyLibraryCard
 import com.example.ui.components.TrackRow
 
 enum class LibrarySubTab(val label: String) {
-    SONGS("Songs"),
+    ALL_MEDIA("All Media"),
+    ALL_MUSIC("All Music"),
+    AUDIO("Audio"),
+    MUSIC_VIDEOS("Music Videos"),
+    VIDEOS("Videos"),
+    VOICE("Voice"),
+    IMAGES("Images"),
+    OTHER("Other"),
+    ARTISTS("Artists"),
+    ALBUMS("Albums"),
     COUNTRY("Country"),
     LANGUAGE("Language"),
     GENRE("Genre"),
-    ARTISTS("Artists"),
-    ALBUMS("Albums"),
+    FAVORITES("Favorites"),
+    RECENTLY_ADDED("Recently Added"),
     PLAYLISTS("Playlists"),
 }
 
 @Composable
 fun LibraryScreen(
     uiState: MainUiState,
+    selectedSection: LibrarySubTab,
+    onSelectSection: (LibrarySubTab) -> Unit,
     bottomContentPadding: PaddingValues,
     onQueryChange: (String) -> Unit,
     onSelectCategory: (String) -> Unit,
@@ -83,7 +105,7 @@ fun LibraryScreen(
     onOpenChannelTab: () -> Unit,
     onOpenPlaylistsTab: () -> Unit,
     onOpenDuplicates: () -> Unit,
-    onPlayTrack: (TrackEntity, List<TrackEntity>) -> Unit,
+    onOpenMedia: (TrackEntity, List<TrackEntity>) -> Unit,
     onPlayAll: (List<TrackEntity>, Boolean) -> Unit,
     onToggleFavorite: (TrackEntity) -> Unit,
     onEnqueueNext: (TrackEntity) -> Unit,
@@ -94,7 +116,6 @@ fun LibraryScreen(
     onDeleteTrack: (TrackEntity) -> Unit,
 ) {
     var sortMenuOpen by remember { mutableStateOf(false) }
-    var subTab by remember { mutableStateOf(LibrarySubTab.SONGS) }
 
     val filterCategories = remember(uiState.categories) {
         buildList {
@@ -105,6 +126,39 @@ fun LibraryScreen(
             add("English")
             addAll(uiState.categories.map { it.name })
         }.distinct()
+    }
+
+    val sectionBaseItems = remember(selectedSection, uiState.filteredTracks, uiState.tracks, uiState.filter.query) {
+        val query = uiState.filter.query.trim()
+        val matchesQuery: (TrackEntity) -> Boolean = { track ->
+            if (query.isBlank()) true
+            else {
+                track.title.contains(query, ignoreCase = true) ||
+                    track.artist.contains(query, ignoreCase = true) ||
+                    track.album.contains(query, ignoreCase = true) ||
+                    track.caption.contains(query, ignoreCase = true) ||
+                    track.originalFilename.contains(query, ignoreCase = true) ||
+                    track.country.contains(query, ignoreCase = true) ||
+                    track.language.contains(query, ignoreCase = true) ||
+                    track.genre.contains(query, ignoreCase = true) ||
+                    track.resolvedMediaType.label.contains(query, ignoreCase = true)
+            }
+        }
+        when (selectedSection) {
+            LibrarySubTab.ALL_MEDIA -> uiState.filteredTracks
+            LibrarySubTab.ALL_MUSIC -> uiState.filteredTracks.filter { it.resolvedMediaType.isAudioPlayable }
+            LibrarySubTab.AUDIO -> uiState.tracks.filter { it.resolvedMediaType == MediaType.AUDIO && matchesQuery(it) }
+            LibrarySubTab.MUSIC_VIDEOS -> uiState.tracks.filter { it.resolvedMediaType == MediaType.MUSIC_VIDEO && matchesQuery(it) }
+            LibrarySubTab.VIDEOS -> uiState.tracks.filter { it.resolvedMediaType == MediaType.VIDEO && matchesQuery(it) }
+            LibrarySubTab.VOICE -> uiState.tracks.filter { it.resolvedMediaType == MediaType.VOICE && matchesQuery(it) }
+            LibrarySubTab.IMAGES -> uiState.tracks.filter { it.resolvedMediaType == MediaType.IMAGE && matchesQuery(it) }
+            LibrarySubTab.OTHER -> uiState.tracks.filter { it.resolvedMediaType == MediaType.OTHER && matchesQuery(it) }
+            LibrarySubTab.FAVORITES -> uiState.tracks.filter { it.isFavorite && matchesQuery(it) }
+            LibrarySubTab.RECENTLY_ADDED -> uiState.tracks
+                .filter(matchesQuery)
+                .sortedByDescending { if (it.uploadedAt > 0L) it.uploadedAt else it.addedAt }
+            else -> uiState.filteredTracks
+        }
     }
 
     val albums = remember(uiState.tracks) {
@@ -128,6 +182,10 @@ fun LibraryScreen(
             .entries.sortedByDescending { it.value.size }
     }
 
+    val hasAudioPlayable = remember(sectionBaseItems) {
+        sectionBaseItems.any { it.resolvedMediaType.isAudioPlayable && it.downloadable }
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
@@ -143,7 +201,7 @@ fun LibraryScreen(
                     style = MaterialTheme.typography.headlineLarge,
                     modifier = Modifier.weight(1f),
                 )
-                if (uiState.isImporting) {
+                if (uiState.isImporting || uiState.isSyncing) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(22.dp),
                         strokeWidth = 2.dp,
@@ -155,7 +213,7 @@ fun LibraryScreen(
                         onClick = { sortMenuOpen = true },
                         modifier = Modifier.testTag("library_sort_btn"),
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "Sort tracks")
+                        Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "Sort media")
                     }
                     DropdownMenu(
                         expanded = sortMenuOpen,
@@ -181,10 +239,19 @@ fun LibraryScreen(
 
             Spacer(Modifier.height(10.dp))
 
-            // Scrollable organization tabs: Songs | Country | Language | Genre | Artists | Albums | Playlists
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(LibrarySubTab.entries) { tab ->
-                    val selected = subTab == tab
+                    val selected = selectedSection == tab
+                    val countSuffix = when (tab) {
+                        LibrarySubTab.AUDIO -> uiState.audioItems.size.takeIf { it > 0 }?.let { " ($it)" } ?: ""
+                        LibrarySubTab.MUSIC_VIDEOS -> uiState.musicVideoItems.size.takeIf { it > 0 }?.let { " ($it)" } ?: ""
+                        LibrarySubTab.VIDEOS -> uiState.videoItems.size.takeIf { it > 0 }?.let { " ($it)" } ?: ""
+                        LibrarySubTab.VOICE -> uiState.voiceItems.size.takeIf { it > 0 }?.let { " ($it)" } ?: ""
+                        LibrarySubTab.IMAGES -> uiState.imageItems.size.takeIf { it > 0 }?.let { " ($it)" } ?: ""
+                        LibrarySubTab.OTHER -> uiState.otherItems.size.takeIf { it > 0 }?.let { " ($it)" } ?: ""
+                        LibrarySubTab.FAVORITES -> uiState.favoriteTracks.size.takeIf { it > 0 }?.let { " ($it)" } ?: ""
+                        else -> ""
+                    }
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = if (selected) {
@@ -198,7 +265,7 @@ fun LibraryScreen(
                                 if (tab == LibrarySubTab.PLAYLISTS) {
                                     onOpenPlaylistsTab()
                                 } else {
-                                    subTab = tab
+                                    onSelectSection(tab)
                                 }
                             }
                             .testTag("lib_tab_${tab.name.lowercase()}"),
@@ -208,7 +275,7 @@ fun LibraryScreen(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         ) {
                             Text(
-                                text = tab.label,
+                                text = "${tab.label}$countSuffix",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = if (selected) {
                                     MaterialTheme.colorScheme.onPrimary
@@ -228,7 +295,7 @@ fun LibraryScreen(
             OutlinedTextField(
                 value = uiState.filter.query,
                 onValueChange = onQueryChange,
-                placeholder = { Text("Search song, artist, country, language…") },
+                placeholder = { Text("Search music, video, voice, image, caption…") },
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                 trailingIcon = {
                     if (uiState.filter.query.isNotEmpty()) {
@@ -244,7 +311,7 @@ fun LibraryScreen(
                     .testTag("library_search_input"),
             )
 
-            if (subTab == LibrarySubTab.SONGS) {
+            if (selectedSection == LibrarySubTab.ALL_MEDIA || selectedSection == LibrarySubTab.ALL_MUSIC) {
                 Spacer(Modifier.height(8.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(filterCategories) { category ->
@@ -315,13 +382,13 @@ fun LibraryScreen(
                     )
                 }
             } else {
-                when (subTab) {
+                when (selectedSection) {
                     LibrarySubTab.COUNTRY -> {
                         items(countries, key = { "country_${it.key}" }) { (country, tracks) ->
                             GroupedCollectionRow(
                                 icon = Icons.Filled.Public,
                                 title = country,
-                                subtitle = "${tracks.size} song${if (tracks.size == 1) "" else "s"}",
+                                subtitle = "${tracks.size} item${if (tracks.size == 1) "" else "s"}",
                                 onPlay = { onPlayAll(tracks, false) },
                             )
                         }
@@ -331,7 +398,7 @@ fun LibraryScreen(
                             GroupedCollectionRow(
                                 icon = Icons.Filled.Language,
                                 title = language,
-                                subtitle = "${tracks.size} song${if (tracks.size == 1) "" else "s"}",
+                                subtitle = "${tracks.size} item${if (tracks.size == 1) "" else "s"}",
                                 onPlay = { onPlayAll(tracks, false) },
                             )
                         }
@@ -341,7 +408,7 @@ fun LibraryScreen(
                             GroupedCollectionRow(
                                 icon = Icons.Filled.GraphicEq,
                                 title = genre,
-                                subtitle = "${tracks.size} song${if (tracks.size == 1) "" else "s"}",
+                                subtitle = "${tracks.size} item${if (tracks.size == 1) "" else "s"}",
                                 onPlay = { onPlayAll(tracks, false) },
                             )
                         }
@@ -351,7 +418,7 @@ fun LibraryScreen(
                             GroupedCollectionRow(
                                 icon = Icons.Filled.Album,
                                 title = album,
-                                subtitle = "${tracks.size} song${if (tracks.size == 1) "" else "s"}",
+                                subtitle = "${tracks.size} item${if (tracks.size == 1) "" else "s"}",
                                 onPlay = { onPlayAll(tracks, false) },
                             )
                         }
@@ -361,41 +428,67 @@ fun LibraryScreen(
                             GroupedCollectionRow(
                                 icon = Icons.Filled.Person,
                                 title = artist,
-                                subtitle = "${tracks.size} song${if (tracks.size == 1) "" else "s"}",
+                                subtitle = "${tracks.size} item${if (tracks.size == 1) "" else "s"}",
                                 onPlay = { onPlayAll(tracks, false) },
                             )
                         }
                     }
-                    LibrarySubTab.SONGS, LibrarySubTab.PLAYLISTS -> {
-                        if (uiState.filteredTracks.isEmpty()) {
+                    LibrarySubTab.IMAGES -> {
+                        if (sectionBaseItems.isEmpty()) {
                             item {
-                                Surface(
-                                    shape = RoundedCornerShape(18.dp),
-                                    color = MaterialTheme.colorScheme.surface,
+                                EmptySectionCard(
+                                    title = "No images yet",
+                                    subtitle = "Album covers and photos published to @YouMusicianLibrary or imported from your device appear here.",
+                                    onReset = if (uiState.filter.query.isNotBlank()) {
+                                        { onQueryChange("") }
+                                    } else null,
+                                )
+                            }
+                        } else {
+                            item {
+                                Text(
+                                    text = "${sectionBaseItems.size} image${if (sectionBaseItems.size == 1) "" else "s"}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            items(sectionBaseItems.chunked(2)) { pair ->
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        modifier = Modifier.padding(28.dp),
-                                    ) {
-                                        Text("No matching tracks", style = MaterialTheme.typography.titleMedium)
-                                        Spacer(Modifier.height(6.dp))
-                                        Text(
-                                            "Try clearing your search or choosing another filter.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    pair.forEach { imageTrack ->
+                                        ImageGalleryCard(
+                                            track = imageTrack,
+                                            onClick = { onOpenMedia(imageTrack, sectionBaseItems) },
+                                            onToggleFavorite = { onToggleFavorite(imageTrack) },
+                                            modifier = Modifier.weight(1f),
                                         )
-                                        Spacer(Modifier.height(12.dp))
-                                        OutlinedButton(
-                                            onClick = {
-                                                onQueryChange("")
-                                                onSelectCategory(MusicCategories.ALL)
-                                            },
-                                        ) {
-                                            Text("Reset Filters")
-                                        }
+                                    }
+                                    if (pair.size == 1) {
+                                        Spacer(Modifier.weight(1f))
                                     }
                                 }
+                            }
+                        }
+                    }
+                    else -> {
+                        if (sectionBaseItems.isEmpty()) {
+                            item {
+                                EmptySectionCard(
+                                    title = "No ${selectedSection.label.lowercase()} found",
+                                    subtitle = if (uiState.filter.query.isNotBlank() || uiState.filter.selectedCategory != MusicCategories.ALL) {
+                                        "Try clearing your search or choosing another filter."
+                                    } else {
+                                        "Items of this type from @YouMusicianLibrary or local imports will appear here."
+                                    },
+                                    onReset = if (uiState.filter.query.isNotBlank() || uiState.filter.selectedCategory != MusicCategories.ALL) {
+                                        {
+                                            onQueryChange("")
+                                            onSelectCategory(MusicCategories.ALL)
+                                        }
+                                    } else null,
+                                )
                             }
                         } else {
                             item {
@@ -405,38 +498,40 @@ fun LibraryScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Text(
-                                        text = "${uiState.filteredTracks.size} track${if (uiState.filteredTracks.size == 1) "" else "s"} • ${uiState.filter.sortOption.label}",
+                                        text = "${sectionBaseItems.size} item${if (sectionBaseItems.size == 1) "" else "s"} • ${uiState.filter.sortOption.label}",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    OutlinedButton(
-                                        onClick = { onPlayAll(uiState.filteredTracks, false) },
-                                        modifier = Modifier.testTag("library_play_all_btn"),
-                                    ) {
-                                        Icon(Icons.Filled.PlayArrow, null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Play")
-                                    }
-                                    OutlinedButton(
-                                        onClick = { onPlayAll(uiState.filteredTracks, true) },
-                                        modifier = Modifier.testTag("library_shuffle_btn"),
-                                    ) {
-                                        Icon(Icons.Filled.Shuffle, null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Shuffle")
+                                    if (hasAudioPlayable) {
+                                        OutlinedButton(
+                                            onClick = { onPlayAll(sectionBaseItems, false) },
+                                            modifier = Modifier.testTag("library_play_all_btn"),
+                                        ) {
+                                            Icon(Icons.Filled.PlayArrow, null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Play")
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onPlayAll(sectionBaseItems, true) },
+                                            modifier = Modifier.testTag("library_shuffle_btn"),
+                                        ) {
+                                            Icon(Icons.Filled.Shuffle, null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Shuffle")
+                                        }
                                     }
                                 }
                             }
 
-                            items(uiState.filteredTracks, key = { it.id }) { track ->
+                            items(sectionBaseItems, key = { it.id }) { track ->
                                 TrackRow(
                                     track = track,
                                     isCurrentTrack = uiState.playback.currentTrackId == track.id,
                                     isPlaying = uiState.playback.isPlaying,
-                                    onClick = { onPlayTrack(track, uiState.filteredTracks) },
+                                    onClick = { onOpenMedia(track, sectionBaseItems) },
                                     onToggleFavorite = { onToggleFavorite(track) },
                                     onPlayNext = { onEnqueueNext(track) },
                                     onAddToPlaylist = { onAddToPlaylist(track) },
@@ -449,6 +544,124 @@ fun LibraryScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptySectionCard(
+    title: String,
+    subtitle: String,
+    onReset: (() -> Unit)? = null,
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(28.dp),
+        ) {
+            Icon(
+                Icons.Filled.Image,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                modifier = Modifier.size(32.dp),
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (onReset != null) {
+                Spacer(Modifier.height(12.dp))
+                OutlinedButton(onClick = onReset) {
+                    Text("Reset Filters")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImageGalleryCard(
+    track: TrackEntity,
+    onClick: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val imageModel = track.artworkUri?.takeIf { it.isNotBlank() } ?: track.uri
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 1.dp,
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .testTag("image_card_${track.id}"),
+    ) {
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+            ) {
+                AsyncImage(
+                    model = imageModel,
+                    contentDescription = track.title,
+                    placeholder = painterResource(R.drawable.img_album_default),
+                    error = painterResource(R.drawable.img_album_default),
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                IconButton(
+                    onClick = onToggleFavorite,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(2.dp)
+                        .testTag("image_fav_${track.id}"),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.45f)),
+                    ) {
+                        Icon(
+                            imageVector = if (track.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                            contentDescription = "Favorite ${track.title}",
+                            tint = if (track.isFavorite) Color(0xFFFF4D6D) else Color.White,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+            Column(modifier = Modifier.padding(10.dp)) {
+                Text(
+                    text = track.title,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val meta = buildString {
+                    if (track.width > 0 && track.height > 0) append("${track.width}×${track.height}")
+                    else append("Image")
+                    if (track.sourceType == "TELEGRAM") append(" • TG")
+                }
+                Text(
+                    text = meta,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }

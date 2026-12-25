@@ -11,6 +11,15 @@ import com.example.data.import.AudioMetadataExtractor
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.YouMusicianDatabase
 import com.example.data.repository.MusicRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import java.net.URI
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class AppContainer(application: Application) {
     val database: YouMusicianDatabase = YouMusicianDatabase.getInstance(application)
@@ -21,6 +30,20 @@ class AppContainer(application: Application) {
         metadataExtractor = metadataExtractor,
         preferencesRepository = preferencesRepository,
     )
+    val backendHostRef = AtomicReference("")
+    val clientKeyRef = AtomicReference("")
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    init {
+        scope.launch {
+            preferencesRepository.preferencesFlow.collectLatest { prefs ->
+                val host = runCatching { URI(prefs.backendBaseUrl).host.orEmpty() }.getOrDefault("")
+                backendHostRef.set(host.lowercase())
+                clientKeyRef.set(prefs.backendClientKey)
+            }
+        }
+    }
 }
 
 class YouMusicianApp : Application(), ImageLoaderFactory {
@@ -33,7 +56,8 @@ class YouMusicianApp : Application(), ImageLoaderFactory {
     }
 
     /**
-     * Memory- and battery-aware Coil ImageLoader tuned for low, medium, and high RAM devices.
+     * Memory- and battery-aware Coil ImageLoader with host-scoped X-Client-Key auth
+     * so Telegram channel images and album artwork thumbnails load securely.
      */
     override fun newImageLoader(): ImageLoader {
         val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
@@ -41,7 +65,26 @@ class YouMusicianApp : Application(), ImageLoaderFactory {
         val memCacheFraction = if (isLowRam) 0.12 else 0.22
         val diskCacheMaxBytes = if (isLowRam) 48L * 1024 * 1024 else 128L * 1024 * 1024
 
+        val okHttpClient = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val configuredHost = container.backendHostRef.get()
+                val key = container.clientKeyRef.get()
+                if (configuredHost.isNotBlank() &&
+                    key.isNotBlank() &&
+                    req.url.host.equals(configuredHost, ignoreCase = true)
+                ) {
+                    chain.proceed(req.newBuilder().header("X-Client-Key", key).build())
+                } else {
+                    chain.proceed(req)
+                }
+            }
+            .build()
+
         return ImageLoader.Builder(this)
+            .okHttpClient(okHttpClient)
             .allowRgb565(isLowRam)
             .crossfade(true)
             .memoryCache {

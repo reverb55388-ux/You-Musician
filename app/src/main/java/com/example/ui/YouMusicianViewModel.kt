@@ -13,6 +13,7 @@ import com.example.data.model.CategorySummary
 import com.example.data.model.DuplicateGroup
 import com.example.data.model.EqualizerPreset
 import com.example.data.model.ImportReport
+import com.example.data.model.MediaType
 import com.example.data.model.MusicCategories
 import com.example.data.model.PlaylistWithTracks
 import com.example.data.model.SortOption
@@ -68,6 +69,27 @@ data class MainUiState(
 
     val favoriteTracks: List<TrackEntity>
         get() = tracks.filter { it.isFavorite }
+
+    val audioItems: List<TrackEntity>
+        get() = tracks.filter { it.resolvedMediaType == MediaType.AUDIO }
+
+    val allMusicItems: List<TrackEntity>
+        get() = tracks.filter { it.resolvedMediaType.isAudioPlayable }
+
+    val musicVideoItems: List<TrackEntity>
+        get() = tracks.filter { it.resolvedMediaType == MediaType.MUSIC_VIDEO }
+
+    val videoItems: List<TrackEntity>
+        get() = tracks.filter { it.resolvedMediaType == MediaType.VIDEO }
+
+    val voiceItems: List<TrackEntity>
+        get() = tracks.filter { it.resolvedMediaType == MediaType.VOICE }
+
+    val imageItems: List<TrackEntity>
+        get() = tracks.filter { it.resolvedMediaType == MediaType.IMAGE }
+
+    val otherItems: List<TrackEntity>
+        get() = tracks.filter { it.resolvedMediaType == MediaType.OTHER }
 
     val queueTracks: List<TrackEntity>
         get() = playback.queueTrackIds.mapNotNull { id -> tracks.firstOrNull { it.id == id } }
@@ -282,16 +304,38 @@ class YouMusicianViewModel(application: Application) : AndroidViewModel(applicat
 
     // Playback actions
     fun playTrack(track: TrackEntity, queue: List<TrackEntity> = uiState.value.filteredTracks.ifEmpty { uiState.value.tracks }) {
-        val safeQueue = if (queue.any { it.id == track.id }) queue else listOf(track) + queue
+        val audioQueue = queue.filter { it.resolvedMediaType.isAudioPlayable }
+        val safeQueue = if (audioQueue.any { it.id == track.id }) audioQueue else listOf(track) + audioQueue
+        if (!track.downloadable) {
+            _snackbarMessage.value = track.streamWarning
+                ?: "Exceeds Telegram's 20 MB limit. Open the post in Telegram to play or download."
+            return
+        }
         playbackController.playQueue(safeQueue, track.id)
     }
 
     fun playAll(tracks: List<TrackEntity>, shuffle: Boolean = false) {
-        if (tracks.isEmpty()) return
-        val ordered = if (shuffle) tracks.shuffled() else tracks
+        val playable = tracks.filter { it.resolvedMediaType.isAudioPlayable && it.downloadable }
+        if (playable.isEmpty()) {
+            _snackbarMessage.value = "No streamable audio tracks in this list."
+            return
+        }
+        val ordered = if (shuffle) playable.shuffled() else playable
         playbackController.playQueue(ordered, ordered.first().id)
         if (shuffle && !uiState.value.playback.shuffleEnabled) {
             playbackController.toggleShuffle()
+        }
+    }
+
+    fun pauseAudioIfPlaying() {
+        if (uiState.value.playback.isPlaying) {
+            playbackController.togglePlayPause()
+        }
+    }
+
+    fun saveVideoPosition(trackId: Long, positionMs: Long) {
+        viewModelScope.launch {
+            repository.saveLastPosition(trackId, positionMs)
         }
     }
 
@@ -340,6 +384,7 @@ class YouMusicianViewModel(application: Application) : AndroidViewModel(applicat
         country: String,
         language: String,
         genre: String,
+        mediaType: MediaType = track.resolvedMediaType,
     ) {
         viewModelScope.launch {
             val synced = repository.editTrackMetadata(
@@ -350,6 +395,7 @@ class YouMusicianViewModel(application: Application) : AndroidViewModel(applicat
                 country = country,
                 language = language,
                 genre = genre,
+                mediaType = mediaType,
             )
             _snackbarMessage.value = if (synced) {
                 "Metadata updated."
@@ -458,10 +504,12 @@ class YouMusicianViewModel(application: Application) : AndroidViewModel(applicat
                 it.title.lowercase().contains(q) ||
                     it.artist.lowercase().contains(q) ||
                     it.album.lowercase().contains(q) ||
+                    it.caption.lowercase().contains(q) ||
                     it.category.lowercase().contains(q) ||
                     it.country.lowercase().contains(q) ||
                     it.language.lowercase().contains(q) ||
                     it.genre.lowercase().contains(q) ||
+                    it.mediaType.lowercase().contains(q) ||
                     it.originalFilename.lowercase().contains(q)
             }
         }

@@ -16,20 +16,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.MusicVideo
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Spa
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -44,7 +46,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -58,7 +59,6 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
-import com.example.data.model.MusicCategories
 import com.example.data.model.TrackEntity
 import com.example.ui.MainUiState
 import com.example.ui.components.EmptyLibraryCard
@@ -69,6 +69,15 @@ import com.example.ui.theme.CategoryOrange
 import com.example.ui.theme.CategoryPurple
 import com.example.ui.theme.ElectricBlueStrong
 
+private data class MediaShortcut(
+    val label: String,
+    val count: Int,
+    val icon: ImageVector,
+    val bgColor: Color,
+    val section: LibrarySubTab,
+    val testTag: String,
+)
+
 @Composable
 fun HomeScreen(
     uiState: MainUiState,
@@ -76,10 +85,10 @@ fun HomeScreen(
     onImportClick: () -> Unit,
     onSyncChannelClick: () -> Unit,
     onOpenChannelTab: () -> Unit,
-    onOpenLibraryCategory: (String) -> Unit,
+    onOpenLibrarySection: (LibrarySubTab) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenSearch: () -> Unit,
-    onPlayTrack: (TrackEntity, List<TrackEntity>) -> Unit,
+    onOpenMedia: (TrackEntity, List<TrackEntity>) -> Unit,
     onPlayAllShuffle: () -> Unit,
     onToggleFavorite: (TrackEntity) -> Unit,
     onEnqueueNext: (TrackEntity) -> Unit,
@@ -89,12 +98,19 @@ fun HomeScreen(
     onShowDetails: (TrackEntity) -> Unit,
     onDeleteTrack: (TrackEntity) -> Unit,
 ) {
-    val recentTracks = uiState.tracks.take(10)
-    val heroPainter = if (LocalInspectionMode.current) {
-        painterResource(R.drawable.img_hero_studio)
-    } else {
-        painterResource(R.drawable.img_hero_studio)
-    }
+    val recentItems = uiState.tracks
+        .sortedByDescending { if (it.uploadedAt > 0L) it.uploadedAt else it.addedAt }
+        .take(12)
+    val heroPainter = painterResource(R.drawable.img_hero_studio)
+
+    val shortcuts = listOf(
+        MediaShortcut("All Music", uiState.allMusicItems.size, Icons.Filled.LibraryMusic, CategoryBlue, LibrarySubTab.ALL_MUSIC, "circle_all_music"),
+        MediaShortcut("Audio", uiState.audioItems.size, Icons.Filled.MusicNote, Color(0xFF0EA5E9), LibrarySubTab.AUDIO, "circle_audio"),
+        MediaShortcut("Music Videos", uiState.musicVideoItems.size, Icons.Filled.MusicVideo, CategoryOrange, LibrarySubTab.MUSIC_VIDEOS, "circle_music_videos"),
+        MediaShortcut("Videos", uiState.videoItems.size, Icons.Filled.Videocam, CategoryPurple, LibrarySubTab.VIDEOS, "circle_videos"),
+        MediaShortcut("Voice", uiState.voiceItems.size, Icons.Filled.Mic, CategoryGreen, LibrarySubTab.VOICE, "circle_voice"),
+        MediaShortcut("Images", uiState.imageItems.size, Icons.Filled.Image, Color(0xFFEC4899), LibrarySubTab.IMAGES, "circle_images"),
+    )
 
     LazyColumn(
         contentPadding = PaddingValues(
@@ -106,7 +122,7 @@ fun HomeScreen(
         verticalArrangement = Arrangement.spacedBy(18.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
-        // Brand Header matching mockup: "You Musician — Music for Everyone —"
+        // Brand Header
         item {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -151,7 +167,7 @@ fun HomeScreen(
                         style = MaterialTheme.typography.headlineLarge,
                     )
                     Text(
-                        text = "— Music for Everyone —",
+                        text = "— YOU MUSICIAN LIBRARY —",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -163,14 +179,14 @@ fun HomeScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Search,
-                        contentDescription = "Search music",
+                        contentDescription = "Search library",
                         tint = MaterialTheme.colorScheme.onBackground,
                     )
                 }
             }
         }
 
-        // Hero Banner: "Feel the Music / Live the Moment"
+        // Hero Banner
         item {
             Box(
                 modifier = Modifier
@@ -214,12 +230,12 @@ fun HomeScreen(
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = if (uiState.tracks.isEmpty()) {
-                            "Import local audio or sync Telegram"
+                            "Sync @YouMusicianLibrary or import media"
                         } else {
-                            "${uiState.tracks.size} track${if (uiState.tracks.size == 1) "" else "s"} in your studio"
+                            "${uiState.allMusicItems.size} audio • ${uiState.musicVideoItems.size + uiState.videoItems.size} video • ${uiState.imageItems.size} image"
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.82f),
+                        color = Color.White.copy(alpha = 0.86f),
                         textAlign = TextAlign.End,
                     )
                     Spacer(Modifier.height(14.dp))
@@ -228,7 +244,7 @@ fun HomeScreen(
                         color = ElectricBlueStrong,
                         modifier = Modifier
                             .clickable {
-                                if (uiState.tracks.isEmpty()) onImportClick() else onPlayAllShuffle()
+                                if (uiState.allMusicItems.isEmpty()) onImportClick() else onPlayAllShuffle()
                             }
                             .testTag("hero_primary_cta"),
                     ) {
@@ -237,14 +253,14 @@ fun HomeScreen(
                             modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
                         ) {
                             Icon(
-                                imageVector = if (uiState.tracks.isEmpty()) Icons.Filled.FolderOpen else Icons.Filled.PlayArrow,
+                                imageVector = if (uiState.allMusicItems.isEmpty()) Icons.Filled.FolderOpen else Icons.Filled.PlayArrow,
                                 contentDescription = null,
                                 tint = Color.White,
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = if (uiState.tracks.isEmpty()) "Import Now" else "Play Now",
+                                text = if (uiState.allMusicItems.isEmpty()) "Import Media" else "Play Now",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = Color.White,
                             )
@@ -254,53 +270,37 @@ fun HomeScreen(
             }
         }
 
-        // 4 Colorful Category Circle Shortcuts matching mockup
+        // Scrollable multimedia category circles
         item {
-            Row(
-                horizontalArrangement = Arrangement.SpaceBetween,
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                CategoryCircleShortcut(
-                    icon = Icons.Filled.MusicNote,
-                    label = "All Songs",
-                    bgColor = CategoryBlue,
-                    onClick = { onOpenLibraryCategory(MusicCategories.ALL) },
-                    modifier = Modifier.weight(1f).testTag("circle_all_songs"),
-                )
-                CategoryCircleShortcut(
-                    icon = Icons.Filled.Spa,
-                    label = "Bangla",
-                    bgColor = CategoryGreen,
-                    onClick = { onOpenLibraryCategory("Bangla") },
-                    modifier = Modifier.weight(1f).testTag("circle_bangla"),
-                )
-                CategoryCircleShortcut(
-                    icon = Icons.Filled.Album,
-                    label = "Hindi",
-                    bgColor = CategoryOrange,
-                    onClick = { onOpenLibraryCategory("Hindi") },
-                    modifier = Modifier.weight(1f).testTag("circle_hindi"),
-                )
-                CategoryCircleShortcut(
-                    icon = Icons.Filled.Language,
-                    label = "English",
-                    bgColor = CategoryPurple,
-                    onClick = { onOpenLibraryCategory("English") },
-                    modifier = Modifier.weight(1f).testTag("circle_english"),
-                )
+                items(shortcuts) { shortcut ->
+                    CategoryCircleShortcut(
+                        icon = shortcut.icon,
+                        label = shortcut.label,
+                        count = shortcut.count,
+                        bgColor = shortcut.bgColor,
+                        onClick = { onOpenLibrarySection(shortcut.section) },
+                        modifier = Modifier
+                            .width(78.dp)
+                            .testTag(shortcut.testTag),
+                    )
+                }
             }
         }
 
-        // Quick Action Tiles (Import & Telegram Sync)
+        // Quick Action Tiles
         item {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 QuickActionPill(
-                    icon = Icons.Filled.LibraryMusic,
-                    title = "Import Music",
-                    subtitle = "${uiState.tracks.size} saved",
+                    icon = Icons.Filled.FolderOpen,
+                    title = "Import Media",
+                    subtitle = "${uiState.tracks.size} in library",
                     accentColor = MaterialTheme.colorScheme.primary,
                     onClick = onImportClick,
                     modifier = Modifier.weight(1f).testTag("home_import_tile"),
@@ -308,7 +308,7 @@ fun HomeScreen(
                 QuickActionPill(
                     icon = Icons.Filled.Sync,
                     title = "Telegram Sync",
-                    subtitle = if (uiState.preferences.backendBaseUrl.isBlank()) "Connect channel" else "Refresh now",
+                    subtitle = if (uiState.preferences.backendBaseUrl.isBlank()) "@YouMusicianLibrary" else "Refresh now",
                     accentColor = MaterialTheme.colorScheme.secondary,
                     onClick = {
                         if (uiState.preferences.backendBaseUrl.isBlank()) onOpenChannelTab()
@@ -319,7 +319,7 @@ fun HomeScreen(
             }
         }
 
-        // Trending / Recent Songs or Honest Empty State
+        // Recently Added or Honest Empty State
         if (uiState.tracks.isEmpty()) {
             item {
                 EmptyLibraryCard(
@@ -334,22 +334,22 @@ fun HomeScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        text = "Your Songs",
+                        text = "Recently Added",
                         style = MaterialTheme.typography.titleLarge,
                         modifier = Modifier.weight(1f),
                     )
-                    TextButton(onClick = { onOpenLibraryCategory(MusicCategories.ALL) }) {
+                    TextButton(onClick = { onOpenLibrarySection(LibrarySubTab.RECENTLY_ADDED) }) {
                         Text("See All")
                     }
                 }
             }
 
-            items(recentTracks, key = { it.id }) { track ->
+            items(recentItems, key = { it.id }) { track ->
                 TrackRow(
                     track = track,
                     isCurrentTrack = uiState.playback.currentTrackId == track.id,
                     isPlaying = uiState.playback.isPlaying,
-                    onClick = { onPlayTrack(track, uiState.tracks) },
+                    onClick = { onOpenMedia(track, recentItems) },
                     onToggleFavorite = { onToggleFavorite(track) },
                     onPlayNext = { onEnqueueNext(track) },
                     onAddToPlaylist = { onAddToPlaylist(track) },
@@ -367,6 +367,7 @@ fun HomeScreen(
 private fun CategoryCircleShortcut(
     icon: ImageVector,
     label: String,
+    count: Int,
     bgColor: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -399,6 +400,14 @@ private fun CategoryCircleShortcut(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        if (count > 0) {
+            Text(
+                text = count.toString(),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
     }
 }
 
