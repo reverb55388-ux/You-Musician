@@ -6,9 +6,11 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
+import com.example.data.model.InstalledPluginEntity
 import com.example.data.model.PlaylistEntity
 import com.example.data.model.PlaylistTrackCrossRef
 import com.example.data.model.PlaylistWithTracks
+import com.example.data.model.PluginErrorLogEntity
 import com.example.data.model.SyncLogEntity
 import com.example.data.model.TrackEntity
 import kotlinx.coroutines.flow.Flow
@@ -123,4 +125,26 @@ interface YouMusicianDao {
 
     @Insert
     suspend fun insertSyncLog(log: SyncLogEntity): Long
+
+    // Plugins
+    @Query("SELECT * FROM installed_plugins ORDER BY installedAt DESC")
+    fun observeInstalledPlugins(): Flow<List<InstalledPluginEntity>>
+
+    @Query("SELECT * FROM installed_plugins WHERE pluginId = :pluginId LIMIT 1")
+    suspend fun getInstalledPlugin(pluginId: String): InstalledPluginEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertInstalledPlugin(entity: InstalledPluginEntity)
+
+    @Query("DELETE FROM installed_plugins WHERE pluginId = :pluginId")
+    suspend fun deleteInstalledPlugin(pluginId: String)
+
+    @Query("SELECT * FROM plugin_error_logs ORDER BY timestamp DESC LIMIT 50")
+    fun observePluginErrorLogs(): Flow<List<PluginErrorLogEntity>>
+
+    @Insert
+    suspend fun insertPluginErrorLog(log: PluginErrorLogEntity): Long
+
+    @Query("DELETE FROM plugin_error_logs")
+    suspend fun clearPluginErrorLogs()
 }

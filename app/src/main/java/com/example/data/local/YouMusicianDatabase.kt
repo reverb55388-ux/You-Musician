@@ -6,8 +6,10 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.example.data.model.InstalledPluginEntity
 import com.example.data.model.PlaylistEntity
 import com.example.data.model.PlaylistTrackCrossRef
+import com.example.data.model.PluginErrorLogEntity
 import com.example.data.model.SyncLogEntity
 import com.example.data.model.TrackEntity
 
@@ -24,8 +26,10 @@ import com.example.data.model.TrackEntity
         PlaylistEntity::class,
         PlaylistTrackCrossRef::class,
         SyncLogEntity::class,
+        InstalledPluginEntity::class,
+        PluginErrorLogEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class YouMusicianDatabase : RoomDatabase() {
@@ -65,6 +69,41 @@ abstract class YouMusicianDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `installed_plugins` (
+                        `pluginId` TEXT NOT NULL,
+                        `installedVersion` TEXT NOT NULL,
+                        `isEnabled` INTEGER NOT NULL,
+                        `grantedPermissionsCsv` TEXT NOT NULL,
+                        `isDeclarative` INTEGER NOT NULL,
+                        `declarativeManifestJson` TEXT NOT NULL,
+                        `signatureSha256` TEXT NOT NULL,
+                        `installedAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `failureCount` INTEGER NOT NULL,
+                        `lastError` TEXT,
+                        PRIMARY KEY(`pluginId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `plugin_error_logs` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `pluginId` TEXT NOT NULL,
+                        `level` TEXT NOT NULL,
+                        `operation` TEXT NOT NULL,
+                        `message` TEXT NOT NULL,
+                        `timestamp` INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         @Volatile
         private var instance: YouMusicianDatabase? = null
 
@@ -75,7 +114,7 @@ abstract class YouMusicianDatabase : RoomDatabase() {
                     YouMusicianDatabase::class.java,
                     DB_NAME,
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { instance = it }
             }

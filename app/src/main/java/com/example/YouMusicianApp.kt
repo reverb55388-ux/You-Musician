@@ -11,6 +11,9 @@ import com.example.data.import.AudioMetadataExtractor
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.YouMusicianDatabase
 import com.example.data.repository.MusicRepository
+import com.example.plugins.DeviceProfile
+import com.example.plugins.DeviceProfileProvider
+import com.example.plugins.PluginManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -25,6 +28,11 @@ class AppContainer(application: Application) {
     val database: YouMusicianDatabase = YouMusicianDatabase.getInstance(application)
     val preferencesRepository: PreferencesRepository = PreferencesRepository(application)
     val metadataExtractor: AudioMetadataExtractor = AudioMetadataExtractor(application)
+    val deviceProfile: DeviceProfile = DeviceProfileProvider.inspect(application)
+    val pluginManager: PluginManager = PluginManager(
+        dao = database.youMusicianDao(),
+        deviceProfile = deviceProfile,
+    )
     val musicRepository: MusicRepository = MusicRepository(
         dao = database.youMusicianDao(),
         metadataExtractor = metadataExtractor,

@@ -16,6 +16,7 @@ import com.example.data.model.ImportReport
 import com.example.data.model.MediaType
 import com.example.data.model.MusicCategories
 import com.example.data.model.PlaylistWithTracks
+import com.example.data.model.PluginErrorLogEntity
 import com.example.data.model.SortOption
 import com.example.data.model.SyncLogEntity
 import com.example.data.model.ThemeMode
@@ -26,6 +27,9 @@ import com.example.network.SecurityValidator
 import com.example.network.UrlValidationResult
 import com.example.player.PlaybackController
 import com.example.player.PlaybackUiState
+import com.example.plugins.DeviceProfile
+import com.example.plugins.PluginPermission
+import com.example.plugins.PluginRecord
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -102,6 +106,21 @@ class YouMusicianViewModel(application: Application) : AndroidViewModel(applicat
     private val app = application as YouMusicianApp
     private val repository = app.container.musicRepository
     private val preferencesRepository = app.container.preferencesRepository
+    private val pluginManager = app.container.pluginManager
+
+    val deviceProfile: DeviceProfile = app.container.deviceProfile
+
+    val pluginRecords: StateFlow<List<PluginRecord>> = pluginManager.pluginRecords.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
+    )
+
+    val pluginErrorLogs: StateFlow<List<PluginErrorLogEntity>> = pluginManager.errorLogs.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
+    )
 
     val playbackController = PlaybackController(
         context = application,
@@ -507,6 +526,54 @@ class YouMusicianViewModel(application: Application) : AndroidViewModel(applicat
 
     fun setSkipDuplicates(skip: Boolean) {
         viewModelScope.launch { preferencesRepository.setSkipDuplicatesOnImport(skip) }
+    }
+
+    // Plugin Ecosystem actions
+    fun installPlugin(pluginId: String, grantedPermissions: Set<PluginPermission>) {
+        viewModelScope.launch {
+            val res = pluginManager.installPlugin(pluginId, grantedPermissions)
+            _snackbarMessage.value = res.message
+        }
+    }
+
+    fun setPluginEnabled(pluginId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            val res = pluginManager.setPluginEnabled(pluginId, enabled)
+            _snackbarMessage.value = res.message
+        }
+    }
+
+    fun updatePlugin(pluginId: String) {
+        viewModelScope.launch {
+            val res = pluginManager.updatePlugin(pluginId)
+            _snackbarMessage.value = res.message
+        }
+    }
+
+    fun uninstallPlugin(pluginId: String) {
+        viewModelScope.launch {
+            val res = pluginManager.uninstallPlugin(pluginId)
+            _snackbarMessage.value = res.message
+        }
+    }
+
+    fun runPluginHealthCheck(pluginId: String) {
+        viewModelScope.launch {
+            val res = pluginManager.runHealthCheck(pluginId)
+            _snackbarMessage.value = res.message
+        }
+    }
+
+    fun installDeclarativePlugin(rawJson: String, onDone: (Boolean, String) -> Unit) {
+        viewModelScope.launch {
+            val res = pluginManager.installDeclarativeExtension(rawJson, emptySet())
+            _snackbarMessage.value = res.message
+            onDone(res.ok, res.message)
+        }
+    }
+
+    fun clearPluginLogs() {
+        viewModelScope.launch { pluginManager.clearLogs() }
     }
 
     fun clearSnackbar() {

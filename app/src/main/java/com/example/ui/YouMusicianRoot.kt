@@ -24,10 +24,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material3.FloatingActionButton
@@ -59,6 +61,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.model.MediaType
 import com.example.data.model.TrackEntity
@@ -76,6 +79,7 @@ import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.LibrarySubTab
 import com.example.ui.screens.NowPlayingScreen
 import com.example.ui.screens.PlaylistsScreen
+import com.example.ui.screens.PluginCenterScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.VideoPlayerScreen
 
@@ -89,6 +93,7 @@ enum class AppTab(
     LIBRARY(R.string.nav_library, Icons.Filled.LibraryMusic, Icons.Outlined.LibraryMusic, "nav_library"),
     PLAYLISTS(R.string.nav_playlists, Icons.AutoMirrored.Filled.QueueMusic, Icons.AutoMirrored.Outlined.QueueMusic, "nav_playlists"),
     CHANNEL(R.string.nav_channel, Icons.Filled.CloudSync, Icons.Outlined.CloudSync, "nav_channel"),
+    PLUGINS(R.string.nav_plugins, Icons.Filled.Extension, Icons.Outlined.Extension, "nav_plugins"),
 }
 
 @Composable
@@ -97,6 +102,8 @@ fun YouMusicianRoot(
     viewModel: YouMusicianViewModel,
 ) {
     val context = LocalContext.current
+    val pluginRecords by viewModel.pluginRecords.collectAsStateWithLifecycle()
+    val pluginErrorLogs by viewModel.pluginErrorLogs.collectAsStateWithLifecycle()
     var currentTab by remember { mutableStateOf(AppTab.HOME) }
     var selectedLibrarySection by remember { mutableStateOf(LibrarySubTab.ALL_MEDIA) }
     var showSettings by remember { mutableStateOf(false) }
@@ -366,6 +373,20 @@ fun YouMusicianRoot(
                                     onBatchImportJson = viewModel::importExistingChannelJson,
                                     onSyncNow = viewModel::syncTelegramChannel,
                                     onRetrySync = viewModel::retryTelegramSync,
+                                )
+
+                                AppTab.PLUGINS -> PluginCenterScreen(
+                                    plugins = pluginRecords,
+                                    errorLogs = pluginErrorLogs,
+                                    deviceProfile = viewModel.deviceProfile,
+                                    bottomContentPadding = contentPadding,
+                                    onInstallPlugin = viewModel::installPlugin,
+                                    onToggleEnabled = viewModel::setPluginEnabled,
+                                    onUpdatePlugin = viewModel::updatePlugin,
+                                    onUninstallPlugin = viewModel::uninstallPlugin,
+                                    onHealthCheck = viewModel::runPluginHealthCheck,
+                                    onInstallDeclarativeJson = viewModel::installDeclarativePlugin,
+                                    onClearLogs = viewModel::clearPluginLogs,
                                 )
                             }
                         }

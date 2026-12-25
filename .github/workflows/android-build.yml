@@ -40,14 +40,18 @@ jobs:
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
           fi
 
-      - name: Security scan (no embedded Telegram Bot Tokens in app/src/main)
+      - name: Security scan (no embedded Telegram Bot Tokens or dynamic code loading)
         shell: bash
         run: |
           if grep -rnIE '[0-9]{6,12}:[A-Za-z0-9_-]{30,}|api\.telegram\.org/bot' app/src/main/ ; then
             echo "::error::Security check failed: potential Telegram Bot Token or direct bot URL found in app/src/main/."
             exit 1
           fi
-          echo "Security check passed: zero Telegram Bot Tokens in Android main sources."
+          if grep -rnIE 'DexClassLoader|PathClassLoader|InMemoryDexClassLoader|System\.loadLibrary\(|System\.load\(' app/src/main/ ; then
+            echo "::error::Security check failed: forbidden dynamic code loading detected in app/src/main/."
+            exit 1
+          fi
+          echo "Security check passed: zero Telegram Bot Tokens and zero dynamic code loading in Android main sources."
 
       - name: Ensure debug keystore exists for CI signing
         shell: bash
