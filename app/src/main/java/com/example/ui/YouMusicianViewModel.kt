@@ -1,0 +1,424 @@
+package com.example.ui
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.YouMusicianApp
+import com.example.data.import.DuplicateDetector
+import com.example.data.local.AppPreferences
+import com.example.data.model.AudioQuality
+import com.example.data.model.CategorySummary
+import com.example.data.model.DuplicateGroup
+import com.example.data.model.EqualizerPreset
+import com.example.data.model.ImportReport
+import com.example.data.model.MusicCategories
+import com.example.data.model.PlaylistWithTracks
+import com.example.data.model.SortOption
+import com.example.data.model.SyncLogEntity
+import com.example.data.model.ThemeMode
+import com.example.data.model.TrackEntity
+import com.example.network.ChannelStatusDto
+import com.example.network.SecurityValidator
+import com.example.network.UrlValidationResult
+import com.example.player.PlaybackController
+import com.example.player.PlaybackUiState
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+sealed class ConnectionStatus {
+    data object NotConfigured : ConnectionStatus()
+    data object Checking : ConnectionStatus()
+    data class Connected(val info: ChannelStatusDto) : ConnectionStatus()
+    data class Error(val message: String) : ConnectionStatus()
+}
+
+data class LibraryFilterState(
+    val query: String = "",
+    val selectedCategory: String = MusicCategories.ALL,
+    val sortOption: SortOption = SortOption.RECENT,
+)
+
+data class MainUiState(
+    val tracks: List<TrackEntity> = emptyList(),
+    val filteredTracks: List<TrackEntity> = emptyList(),
+    val categories: List<CategorySummary> = emptyList(),
+    val playlists: List<PlaylistWithTracks> = emptyList(),
+    val syncLogs: List<SyncLogEntity> = emptyList(),
+    val duplicateGroups: List<DuplicateGroup> = emptyList(),
+    val preferences: AppPreferences = AppPreferences(),
+    val playback: PlaybackUiState = PlaybackUiState(),
+    val filter: LibraryFilterState = LibraryFilterState(),
+    val isImporting: Boolean = false,
+    val isSyncing: Boolean = false,
+    val connectionStatus: ConnectionStatus = ConnectionStatus.NotConfigured,
+    val lastImportReport: ImportReport? = null,
+    val snackbarMessage: String? = null,
+    val isNowPlayingOpen: Boolean = false,
+) {
+    val currentTrack: TrackEntity?
+        get() = playback.currentTrackId?.let { id -> tracks.firstOrNull { it.id == id } }
+
+    val favoriteTracks: List<TrackEntity>
+        get() = tracks.filter { it.isFavorite }
+
+    val queueTracks: List<TrackEntity>
+        get() = playback.queueTrackIds.mapNotNull { id -> tracks.firstOrNull { it.id == id } }
+}
+
+class YouMusicianViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val app = application as YouMusicianApp
+    private val repository = app.container.musicRepository
+    private val preferencesRepository = app.container.preferencesRepository
+
+    val playbackController = PlaybackController(
+        context = application,
+        onTrackStarted = { trackId ->
+            viewModelScope.launch { repository.recordPlay(trackId) }
+        },
+        onPositionSnapshot = { trackId, posMs ->
+            viewModelScope.launch { preferencesRepository.saveLastPlayback(trackId, posMs) }
+        },
+    )
+
+    private val _filter = MutableStateFlow(LibraryFilterState())
+    private val _isImporting = MutableStateFlow(false)
+    private val _isSyncing = MutableStateFlow(false)
+    private val _connectionStatus = MutableStateFlow<ConnectionStatus>(ConnectionStatus.NotConfigured)
+    private val _lastImportReport = MutableStateFlow<ImportReport?>(null)
+    private val _snackbarMessage = MutableStateFlow<String?>(null)
+    private val _isNowPlayingOpen = MutableStateFlow(false)
+
+    private val baseDataFlow = combine(
+        repository.allTracks,
+        repository.playlistsWithTracks,
+        repository.syncLogs,
+        preferencesRepository.preferencesFlow,
+        playbackController.state,
+    ) { tracks, playlists, logs, prefs, playback ->
+        BaseData(tracks, playlists, logs, prefs, playback)
+    }
+
+    private val transientFlow = combine(
+        _filter,
+        _isImporting,
+        _isSyncing,
+        _connectionStatus,
+        combine(_lastImportReport, _snackbarMessage, _isNowPlayingOpen) { report, msg, open ->
+            Triple(report, msg, open)
+        },
+    ) { filter, importing, syncing, conn, (report, msg, open) ->
+        TransientState(filter, importing, syncing, conn, report, msg, open)
+    }
+
+    val uiState: StateFlow<MainUiState> = combine(baseDataFlow, transientFlow) { base, trans ->
+        val filtered = applyFilterAndSort(base.tracks, trans.filter)
+        val categories = computeCategorySummaries(base.tracks)
+        val duplicates = DuplicateDetector.findDuplicateGroups(base.tracks)
+        MainUiState(
+            tracks = base.tracks,
+            filteredTracks = filtered,
+            categories = categories,
+            playlists = base.playlists,
+            syncLogs = base.logs,
+            duplicateGroups = duplicates,
+            preferences = base.prefs,
+            playback = base.playback,
+            filter = trans.filter,
+            isImporting = trans.isImporting,
+            isSyncing = trans.isSyncing,
+            connectionStatus = if (base.prefs.backendBaseUrl.isBlank() && trans.conn !is ConnectionStatus.Checking) {
+                ConnectionStatus.NotConfigured
+            } else {
+                trans.conn
+            },
+            lastImportReport = trans.report,
+            snackbarMessage = trans.snackbarMessage,
+            isNowPlayingOpen = trans.isNowPlayingOpen,
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = MainUiState(),
+    )
+
+    init {
+        playbackController.connect()
+        viewModelScope.launch {
+            val prefs = preferencesRepository.getSnapshot()
+            if (prefs.backendBaseUrl.isNotBlank()) {
+                checkBackendConnection()
+            }
+        }
+    }
+
+    override fun onCleared() {
+        playbackController.release()
+        super.onCleared()
+    }
+
+    // Import & Telegram sync
+    fun importAudioFiles(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val resolver = app.contentResolver
+        uris.forEach { uri ->
+            runCatching {
+                resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        viewModelScope.launch {
+            _isImporting.value = true
+            val report = repository.importLocalAudioUris(uris)
+            _isImporting.value = false
+            _lastImportReport.value = report
+        }
+    }
+
+    fun dismissImportReport() {
+        _lastImportReport.value = null
+    }
+
+    fun saveBackendConfig(rawUrl: String, clientKey: String, onValidationError: (String) -> Unit) {
+        if (rawUrl.isBlank()) {
+            viewModelScope.launch {
+                preferencesRepository.setBackendConfig("", "")
+                _connectionStatus.value = ConnectionStatus.NotConfigured
+                _snackbarMessage.value = "Backend disconnected."
+            }
+            return
+        }
+        when (val result = SecurityValidator.validateBackendBaseUrl(rawUrl)) {
+            is UrlValidationResult.Invalid -> onValidationError(result.reason)
+            is UrlValidationResult.Valid -> {
+                viewModelScope.launch {
+                    preferencesRepository.setBackendConfig(result.normalizedUrl, clientKey)
+                    _snackbarMessage.value = "Secure backend URL saved."
+                    checkBackendConnection()
+                }
+            }
+        }
+    }
+
+    fun checkBackendConnection() {
+        viewModelScope.launch {
+            _connectionStatus.value = ConnectionStatus.Checking
+            repository.checkBackendStatus()
+                .onSuccess { status ->
+                    _connectionStatus.value = ConnectionStatus.Connected(status)
+                }
+                .onFailure { err ->
+                    _connectionStatus.value = ConnectionStatus.Error(
+                        err.message ?: "Unable to connect to backend.",
+                    )
+                }
+        }
+    }
+
+    fun syncTelegramChannel() {
+        viewModelScope.launch {
+            _isSyncing.value = true
+            repository.syncFromTelegramBackend()
+                .onSuccess { report ->
+                    _lastImportReport.value = report
+                    checkBackendConnection()
+                }
+                .onFailure { err ->
+                    _connectionStatus.value = ConnectionStatus.Error(
+                        err.message ?: "Sync failed.",
+                    )
+                    _snackbarMessage.value = err.message ?: "Telegram sync failed."
+                }
+            _isSyncing.value = false
+        }
+    }
+
+    // Playback actions
+    fun playTrack(track: TrackEntity, queue: List<TrackEntity> = uiState.value.filteredTracks.ifEmpty { uiState.value.tracks }) {
+        val safeQueue = if (queue.any { it.id == track.id }) queue else listOf(track) + queue
+        playbackController.playQueue(safeQueue, track.id)
+    }
+
+    fun playAll(tracks: List<TrackEntity>, shuffle: Boolean = false) {
+        if (tracks.isEmpty()) return
+        val ordered = if (shuffle) tracks.shuffled() else tracks
+        playbackController.playQueue(ordered, ordered.first().id)
+        if (shuffle && !uiState.value.playback.shuffleEnabled) {
+            playbackController.toggleShuffle()
+        }
+    }
+
+    fun enqueueNext(track: TrackEntity) {
+        playbackController.enqueueNext(track)
+        _snackbarMessage.value = "Added \"${track.title}\" to play next."
+    }
+
+    fun togglePlayPause() = playbackController.togglePlayPause()
+    fun skipNext() = playbackController.skipToNext()
+    fun skipPrevious() = playbackController.skipToPrevious()
+    fun seekTo(ms: Long) = playbackController.seekTo(ms)
+    fun jumpToQueueTrack(trackId: Long) = playbackController.jumpToQueueTrack(trackId)
+    fun toggleShuffle() {
+        playbackController.toggleShuffle()
+        viewModelScope.launch {
+            preferencesRepository.setShuffleEnabled(playbackController.state.value.shuffleEnabled)
+        }
+    }
+    fun cycleRepeatMode() = playbackController.cycleRepeatMode()
+    fun clearPlaybackError() = playbackController.clearError()
+
+    fun setNowPlayingOpen(open: Boolean) {
+        _isNowPlayingOpen.value = open
+    }
+
+    // Library mutations
+    fun toggleFavorite(track: TrackEntity) {
+        viewModelScope.launch {
+            repository.toggleFavorite(track.id, track.isFavorite)
+        }
+    }
+
+    fun updateTrackCategory(trackId: Long, category: String) {
+        viewModelScope.launch {
+            repository.updateCategory(trackId, category)
+            _snackbarMessage.value = "Moved to $category."
+        }
+    }
+
+    fun removeTrack(track: TrackEntity) {
+        viewModelScope.launch {
+            repository.deleteTrack(track.id)
+            _snackbarMessage.value = "Removed \"${track.title}\" from library."
+        }
+    }
+
+    // Playlists
+    fun createPlaylist(name: String, description: String) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            repository.createPlaylist(name, description)
+            _snackbarMessage.value = "Playlist \"$name\" created."
+        }
+    }
+
+    fun renamePlaylist(playlistId: Long, newName: String, newDescription: String) {
+        val current = uiState.value.playlists.firstOrNull { it.playlist.id == playlistId }?.playlist ?: return
+        viewModelScope.launch {
+            repository.renamePlaylist(current, newName, newDescription)
+            _snackbarMessage.value = "Playlist updated."
+        }
+    }
+
+    fun deletePlaylist(playlistId: Long) {
+        viewModelScope.launch {
+            repository.deletePlaylist(playlistId)
+            _snackbarMessage.value = "Playlist deleted. Your songs remain in Library."
+        }
+    }
+
+    fun addTrackToPlaylist(playlistId: Long, trackId: Long) {
+        viewModelScope.launch {
+            repository.addTrackToPlaylist(playlistId, trackId)
+            _snackbarMessage.value = "Added track to playlist."
+        }
+    }
+
+    fun removeTrackFromPlaylist(playlistId: Long, trackId: Long) {
+        viewModelScope.launch {
+            repository.removeTrackFromPlaylist(playlistId, trackId)
+            _snackbarMessage.value = "Removed track from playlist."
+        }
+    }
+
+    // Search & Filters
+    fun updateSearchQuery(query: String) {
+        _filter.update { it.copy(query = query) }
+    }
+
+    fun selectCategory(category: String) {
+        _filter.update { it.copy(selectedCategory = category) }
+    }
+
+    fun updateSortOption(option: SortOption) {
+        _filter.update { it.copy(sortOption = option) }
+    }
+
+    // Preferences
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch { preferencesRepository.setThemeMode(mode) }
+    }
+
+    fun setAudioQuality(quality: AudioQuality) {
+        viewModelScope.launch { preferencesRepository.setAudioQuality(quality) }
+    }
+
+    fun setEqualizerPreset(preset: EqualizerPreset) {
+        playbackController.applyEqualizerPreset(preset)
+        viewModelScope.launch { preferencesRepository.setEqualizerPreset(preset) }
+    }
+
+    fun setSkipDuplicates(skip: Boolean) {
+        viewModelScope.launch { preferencesRepository.setSkipDuplicatesOnImport(skip) }
+    }
+
+    fun clearSnackbar() {
+        _snackbarMessage.value = null
+    }
+
+    private fun applyFilterAndSort(tracks: List<TrackEntity>, filter: LibraryFilterState): List<TrackEntity> {
+        val byCategory = when (filter.selectedCategory) {
+            MusicCategories.ALL -> tracks
+            MusicCategories.FAVORITES -> tracks.filter { it.isFavorite }
+            else -> tracks.filter { it.category.equals(filter.selectedCategory, ignoreCase = true) }
+        }
+        val q = filter.query.trim().lowercase()
+        val byQuery = if (q.isEmpty()) {
+            byCategory
+        } else {
+            byCategory.filter {
+                it.title.lowercase().contains(q) ||
+                    it.artist.lowercase().contains(q) ||
+                    it.album.lowercase().contains(q) ||
+                    it.category.lowercase().contains(q)
+            }
+        }
+        return when (filter.sortOption) {
+            SortOption.RECENT -> byQuery.sortedByDescending { it.addedAt }
+            SortOption.TITLE -> byQuery.sortedBy { it.title.lowercase() }
+            SortOption.ARTIST -> byQuery.sortedBy { it.artist.lowercase() }
+            SortOption.MOST_PLAYED -> byQuery.sortedByDescending { it.playCount }
+            SortOption.DURATION -> byQuery.sortedByDescending { it.durationMs }
+        }
+    }
+
+    private fun computeCategorySummaries(tracks: List<TrackEntity>): List<CategorySummary> {
+        return tracks.groupBy { it.category }
+            .map { (cat, list) -> CategorySummary(cat, list.size) }
+            .sortedByDescending { it.trackCount }
+    }
+
+    private data class BaseData(
+        val tracks: List<TrackEntity>,
+        val playlists: List<PlaylistWithTracks>,
+        val logs: List<SyncLogEntity>,
+        val prefs: AppPreferences,
+        val playback: PlaybackUiState,
+    )
+
+    private data class TransientState(
+        val filter: LibraryFilterState,
+        val isImporting: Boolean,
+        val isSyncing: Boolean,
+        val conn: ConnectionStatus,
+        val report: ImportReport?,
+        val snackbarMessage: String?,
+        val isNowPlayingOpen: Boolean,
+    )
+}

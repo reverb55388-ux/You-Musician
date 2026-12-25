@@ -1,0 +1,92 @@
+package com.example.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Transaction
+import androidx.room.Update
+import com.example.data.model.PlaylistEntity
+import com.example.data.model.PlaylistTrackCrossRef
+import com.example.data.model.PlaylistWithTracks
+import com.example.data.model.SyncLogEntity
+import com.example.data.model.TrackEntity
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface YouMusicianDao {
+
+    // Tracks
+    @Query("SELECT * FROM tracks ORDER BY addedAt DESC")
+    fun observeAllTracks(): Flow<List<TrackEntity>>
+
+    @Query("SELECT * FROM tracks")
+    suspend fun getAllTracksOnce(): List<TrackEntity>
+
+    @Query("SELECT * FROM tracks WHERE id = :id LIMIT 1")
+    suspend fun getTrackById(id: Long): TrackEntity?
+
+    @Query("SELECT * FROM tracks WHERE contentHash = :hash LIMIT 1")
+    suspend fun findByContentHash(hash: String): TrackEntity?
+
+    @Query("SELECT * FROM tracks WHERE telegramFileId = :fileId LIMIT 1")
+    suspend fun findByTelegramFileId(fileId: String): TrackEntity?
+
+    @Query("SELECT * FROM tracks WHERE metadataFingerprint = :fingerprint LIMIT 1")
+    suspend fun findByMetadataFingerprint(fingerprint: String): TrackEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertTrack(track: TrackEntity): Long
+
+    @Update
+    suspend fun updateTrack(track: TrackEntity)
+
+    @Query("UPDATE tracks SET isFavorite = :isFavorite WHERE id = :trackId")
+    suspend fun setFavorite(trackId: Long, isFavorite: Boolean)
+
+    @Query("UPDATE tracks SET category = :category WHERE id = :trackId")
+    suspend fun updateCategory(trackId: Long, category: String)
+
+    @Query("UPDATE tracks SET playCount = playCount + 1, lastPlayedAt = :playedAt WHERE id = :trackId")
+    suspend fun recordPlay(trackId: Long, playedAt: Long)
+
+    @Query("DELETE FROM tracks WHERE id = :trackId")
+    suspend fun deleteTrackById(trackId: Long)
+
+    // Playlists
+    @Transaction
+    @Query("SELECT * FROM playlists ORDER BY updatedAt DESC")
+    fun observePlaylistsWithTracks(): Flow<List<PlaylistWithTracks>>
+
+    @Transaction
+    @Query("SELECT * FROM playlists WHERE id = :playlistId LIMIT 1")
+    fun observePlaylistWithTracks(playlistId: Long): Flow<PlaylistWithTracks?>
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertPlaylist(playlist: PlaylistEntity): Long
+
+    @Update
+    suspend fun updatePlaylist(playlist: PlaylistEntity)
+
+    @Query("DELETE FROM playlists WHERE id = :playlistId")
+    suspend fun deletePlaylistById(playlistId: Long)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertPlaylistTrackCrossRef(crossRef: PlaylistTrackCrossRef): Long
+
+    @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId")
+    suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: Long)
+
+    @Query("SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_tracks WHERE playlistId = :playlistId")
+    suspend fun getNextPlaylistPosition(playlistId: Long): Int
+
+    @Query("UPDATE playlists SET updatedAt = :updatedAt WHERE id = :playlistId")
+    suspend fun touchPlaylist(playlistId: Long, updatedAt: Long)
+
+    // Sync logs
+    @Query("SELECT * FROM sync_logs ORDER BY syncedAt DESC LIMIT 30")
+    fun observeSyncLogs(): Flow<List<SyncLogEntity>>
+
+    @Insert
+    suspend fun insertSyncLog(log: SyncLogEntity): Long
+}
