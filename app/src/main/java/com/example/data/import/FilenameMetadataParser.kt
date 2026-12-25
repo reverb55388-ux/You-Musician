@@ -52,6 +52,9 @@ object FilenameMetadataParser {
             }
         }
         return when {
+            listOf("bangla", "bengali", "rabindra", "nazrul", "bhatiali").any { it in combined } -> "Bangla"
+            listOf("hindi", "bollywood", "arijit", "atif", "desi").any { it in combined } -> "Hindi"
+            listOf("english", "billboard").any { it in combined } -> "English"
             listOf("worship", "gospel", "praise", "hymn", "psalm").any { it in combined } -> "Worship"
             listOf("acoustic", "unplugged", "guitar", "piano solo").any { it in combined } -> "Acoustic"
             listOf("instrumental", "backing track", "karaoke", "beat", "type beat").any { it in combined } -> "Instrumental"

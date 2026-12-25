@@ -1,4 +1,4 @@
-name: Android CI Build & APK
+name: Android CI Build & Universal APK
 
 on:
   push:
@@ -12,9 +12,9 @@ permissions:
 
 jobs:
   build-android:
-    name: Build, Test & Package You Musician APK
+    name: Build, Validate, Test & Package Universal APK
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -29,16 +29,16 @@ jobs:
       - name: Setup Gradle caching
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Guard against embedded Telegram Bot Tokens
+      - name: Security scan (no embedded Telegram Bot Tokens in app/src/main)
         shell: bash
         run: |
           if grep -rnIE '[0-9]{6,12}:[A-Za-z0-9_-]{30,}|api\.telegram\.org/bot' app/src/main/ ; then
             echo "::error::Security check failed: potential Telegram Bot Token or direct bot URL found in app/src/main/."
             exit 1
           fi
-          echo "Security check passed: no Telegram Bot Tokens found in Android app/src/main/."
+          echo "Security check passed: zero Telegram Bot Tokens in Android main sources."
 
-      - name: Ensure debug keystore exists for local CI signing
+      - name: Ensure debug keystore exists for CI signing
         shell: bash
         run: |
           if [ ! -f debug.keystore ]; then
@@ -56,42 +56,54 @@ jobs:
       - name: Ensure gradlew is executable
         run: chmod +x gradlew || true
 
+      - name: Validate Gradle dependencies
+        run: |
+          ./gradlew :app:dependencies --configuration debugRuntimeClasspath > dependencies-report.txt
+          echo "Dependency resolution succeeded ($(wc -l < dependencies-report.txt) lines)."
+
       - name: Run unit & Robolectric tests
-        id: tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
-      - name: Build Debug APK
-        id: debug_apk
+      - name: Build Universal Debug APK
         run: ./gradlew :app:assembleDebug --stacktrace
 
-      - name: Verify Debug APK exists
+      - name: Verify Universal APK output & ABI packaging
         shell: bash
         run: |
           APK="app/build/outputs/apk/debug/app-debug.apk"
+          META="app/build/outputs/apk/debug/output-metadata.json"
           if [ ! -f "$APK" ]; then
-            echo "::error::Debug APK was not generated at $APK"
+            echo "::error::Debug APK missing at $APK"
             exit 1
           fi
+          echo "=== APK File Info ==="
           ls -lh "$APK"
           sha256sum "$APK" | tee debug-apk.sha256
+          echo "=== Native Libraries / ABIs ==="
+          unzip -l "$APK" | grep 'lib/' || echo "No native .so files (or pure DEX/ARM-agnostic APK)"
+          echo "=== Output Metadata ==="
+          cat "$META"
           {
-            echo "### You Musician Debug APK Built"
+            echo "### You Musician Universal Debug APK"
             echo "- File: \`$APK\`"
             echo "- Size: $(du -h "$APK" | cut -f1)"
             echo "- SHA-256: \`$(cut -d' ' -f1 debug-apk.sha256)\`"
+            echo "- Min SDK: Android 8.0 (API 26)"
+            echo "- ABI Mode: Universal single APK (\`armeabi-v7a\`, \`arm64-v8a\`, \`x86\`, \`x86_64\`)"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload Debug APK artifact
+      - name: Upload Universal Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: you-musician-debug-apk
+          name: you-musician-universal-debug-apk
           path: |
             app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/debug/output-metadata.json
             debug-apk.sha256
           if-no-files-found: error
           retention-days: 30
 
-      - name: Build Release APK (when signing secrets configured)
+      - name: Build Signed Release APK (when GitHub Secrets configured)
         if: env.HAS_RELEASE_SECRETS == 'true'
         env:
           HAS_RELEASE_SECRETS: ${{ secrets.KEYSTORE_BASE64 != '' && secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' }}
@@ -103,8 +115,9 @@ jobs:
           echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > "$KEYSTORE_PATH"
           ./gradlew :app:assembleRelease --stacktrace
           rm -f "$KEYSTORE_PATH"
+          ls -lh app/build/outputs/apk/release/
 
-      - name: Upload Release APK artifact (if built)
+      - name: Upload Signed Release APK artifact (if built)
         if: hashFiles('app/build/outputs/apk/release/*.apk') != ''
         uses: actions/upload-artifact@v4
         with:
@@ -112,12 +125,14 @@ jobs:
           path: app/build/outputs/apk/release/*.apk
           retention-days: 30
 
-      - name: Upload test reports
+      - name: Upload test & dependency reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: android-test-reports
-          path: app/build/reports/tests/testDebugUnitTest/
+          name: android-ci-reports
+          path: |
+            app/build/reports/tests/testDebugUnitTest/
+            dependencies-report.txt
           if-no-files-found: ignore
 
       - name: Report failure summary
@@ -126,6 +141,5 @@ jobs:
         run: |
           {
             echo "### Build Failed"
-            echo "Inspect the failed step logs and downloaded \`android-test-reports\` artifact for stack traces."
-            echo "Common checks: JDK 17 version, Gradle dependency resolution, Kotlin compiler errors, or missing signing secrets."
+            echo "Review the failed step logs above and download \`android-ci-reports\` for test and dependency reports."
           } >> "$GITHUB_STEP_SUMMARY"

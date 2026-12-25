@@ -56,7 +56,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.R
-import com.example.data.model.ThemeMode
 import com.example.data.model.TrackEntity
 import com.example.ui.components.AddToPlaylistDialog
 import com.example.ui.components.CategoryPickerDialog
@@ -98,7 +97,6 @@ fun YouMusicianRoot(
 
     val snackbarHostState = remember { SnackbarHostState() }
 
-    // Zero-permission Storage Access Framework picker for audio files (Google Play compliant).
     val audioPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
@@ -107,10 +105,9 @@ fun YouMusicianRoot(
         }
     }
 
-    // Request POST_NOTIFICATIONS on Android 13+ (including Samsung Galaxy A54) for media controls.
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-    ) { _ -> /* Media playback still functions smoothly regardless of notification grant. */ }
+    ) { _ -> /* Background playback remains functional even if declined. */ }
 
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -237,9 +234,12 @@ fun YouMusicianRoot(
                                 bottomContentPadding = contentPadding,
                                 onBack = { showSettings = false },
                                 onSelectTheme = viewModel::setThemeMode,
-                                onSelectQuality = viewModel::setAudioQuality,
                                 onSelectEqPreset = viewModel::setEqualizerPreset,
                                 onToggleSkipDuplicates = viewModel::setSkipDuplicates,
+                                onOpenChannelTab = {
+                                    showSettings = false
+                                    currentTab = AppTab.CHANNEL
+                                },
                             )
                         } else {
                             when (currentTab) {
@@ -254,10 +254,7 @@ fun YouMusicianRoot(
                                         currentTab = AppTab.LIBRARY
                                     },
                                     onOpenSettings = { showSettings = true },
-                                    onToggleThemeQuick = {
-                                        val next = if (uiState.preferences.themeMode == ThemeMode.DARK) ThemeMode.LIGHT else ThemeMode.DARK
-                                        viewModel.setThemeMode(next)
-                                    },
+                                    onOpenSearch = { currentTab = AppTab.LIBRARY },
                                     onPlayTrack = viewModel::playTrack,
                                     onPlayAllShuffle = { viewModel.playAll(uiState.tracks, shuffle = true) },
                                     onToggleFavorite = viewModel::toggleFavorite,
@@ -276,6 +273,7 @@ fun YouMusicianRoot(
                                     onSelectSort = viewModel::updateSortOption,
                                     onImportClick = launchAudioImport,
                                     onOpenChannelTab = { currentTab = AppTab.CHANNEL },
+                                    onOpenPlaylistsTab = { currentTab = AppTab.PLAYLISTS },
                                     onOpenDuplicates = { showDuplicateDialog = true },
                                     onPlayTrack = viewModel::playTrack,
                                     onPlayAll = viewModel::playAll,
@@ -315,7 +313,6 @@ fun YouMusicianRoot(
                             }
                         }
 
-                        // Tablet floating mini player
                         if (useRail && !uiState.isNowPlayingOpen) {
                             uiState.currentTrack?.let { current ->
                                 Box(
@@ -342,7 +339,6 @@ fun YouMusicianRoot(
             }
         }
 
-        // Full-screen Now Playing overlay
         AnimatedVisibility(
             visible = uiState.isNowPlayingOpen && uiState.currentTrack != null,
             enter = slideInVertically { it },
@@ -365,7 +361,6 @@ fun YouMusicianRoot(
         }
     }
 
-    // Dialogs
     uiState.lastImportReport?.let { report ->
         ImportReportDialog(report = report, onDismiss = viewModel::dismissImportReport)
     }

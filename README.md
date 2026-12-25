@@ -1,51 +1,54 @@
-# You Musician (Android)
+# You Musician — Music for Everyone (Universal Android App)
 
-Native Kotlin & Jetpack Compose music player powered by **AndroidX Media3 ExoPlayer**, featuring background playback, notification controls, local audio import with metadata extraction & duplicate detection, playlists, favorites, Dark/Light/System themes, and secure Telegram channel sync.
+Native Kotlin & Jetpack Compose music player powered by **AndroidX Media3 ExoPlayer**, engineered as **one universal APK** for **Android 8.0 (API 26) through Android 16+ (targetSdk 37)** across **Samsung, Xiaomi, Redmi, Realme, Oppo, Vivo, Infinix, Tecno, Motorola, Google Pixel, OnePlus, and Nokia** smartphones.
 
-- **Configured Telegram Channel**: `https://t.me/+Y_GvDWD52Fg1MDk1`
-- **Package ID**: `com.aistudio.youmusician.kvrtxm`
-- **Minimum Android**: Android 7.0 (API 24) — fully compatible with **Samsung Galaxy A54** (Android 13–16 / One UI).
+- **Package ID:** `com.aistudio.youmusician.kvrtxm`
+- **Configured Telegram Channel:** `https://t.me/+Y_GvDWD52Fg1MDk1`
+- **Universal ABIs:** `armeabi-v7a`, `arm64-v8a`, `x86`, `x86_64`
 
-## Features
-- **Media3 ExoPlayer** foreground `MediaSessionService` (`foregroundServiceType="mediaPlayback"`), lock-screen controls, Bluetooth/headset media keys, and automatic pause when headphones disconnect.
-- **Zero-Permission Audio Import** via Android Storage Access Framework (`OpenMultipleDocuments`) supporting MP3, M4A, WAV, FLAC, OGG, and AAC with `MediaMetadataRetriever` tag & embedded cover extraction.
-- **Duplicate Detection** using SHA-256 head-sample + file-size hashing, Telegram `file_id`, and normalized title/artist/duration fingerprints.
-- **Organization**: Search, categories/genres, sorting, custom playlists, smart Favorites playlist, and non-destructive Room database migrations (updates never erase your music).
-- **Secure Telegram Backend Proxy (`/backend`)**: Zero bot tokens inside the Android APK. All Telegram Bot API calls and byte-range audio streaming run through your HTTPS backend.
-- **Appearance**: Live Dark Mode, Light Mode, and System theme switching.
+## Key Features
+- **Media3 ExoPlayer Background Service** (`foregroundServiceType="mediaPlayback"`), lock-screen controls, Bluetooth/headset media keys, wake lock, audio focus, and automatic pause when headphones disconnect.
+- **RAM & Battery Adaptive Tuning:** Smaller ExoPlayer buffers and RGB_565 Coil caches on low-RAM phones; smooth larger buffers on medium/high-RAM phones.
+- **Zero-Permission Local Audio Import:** Storage Access Framework (`OpenMultipleDocuments`) with `MediaMetadataRetriever` metadata/cover extraction and SHA-256 + fuzzy metadata duplicate detection.
+- **Library & Organization:** Songs / Albums / Artists / Playlists tabs, Bangla / Hindi / English quick category shortcuts, search, sorting, custom vibrant gradient playlists, smart Favorites playlist, and non-destructive Room updates.
+- **Secure Telegram Backend Proxy (`/backend`):** Keeps `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHANNEL_ID` strictly on your server. Zero bot tokens exist inside the Android APK.
+- **Appearance:** Live Dark Mode, Light Mode, and System theme toggle.
 
-## Building Locally
+## Build Locally
 ```bash
-# Run unit and Robolectric tests
+# Validate Gradle dependencies
+./gradlew :app:dependencies --configuration debugRuntimeClasspath
+
+# Run unit & Robolectric tests
 ./gradlew :app:testDebugUnitTest
 
-# Build Debug APK
+# Build Universal Debug APK
 ./gradlew :app:assembleDebug
 # Output: app/build/outputs/apk/debug/app-debug.apk
 ```
 
-### Release APK Signing
-Set the following environment variables (never commit keystores or passwords):
-- `KEYSTORE_PATH` — path to your upload `.jks` keystore
-- `STORE_PASSWORD`
-- `KEY_PASSWORD`
-
-Then run:
+### Signed Release APK
+Provide signing environment variables (never commit keystores or passwords):
 ```bash
+export KEYSTORE_PATH=/path/to/upload-key.jks
+export STORE_PASSWORD=...
+export KEY_PASSWORD=...
 ./gradlew :app:assembleRelease
 ```
 
-## Installing on Samsung Galaxy A54
-1. Download `app-debug.apk` from the build output or GitHub Actions artifact (`you-musician-debug-apk`).
-2. Transfer it to your Galaxy A54 and tap to install (allow **Install unknown apps** for your browser/Files app if prompted).
-3. Launch **You Musician** and allow **Notifications** when prompted so lock-screen and shade playback controls appear.
-4. For uninterrupted screen-off playback on One UI:
-   - Open **Settings → Apps → You Musician → Battery** → choose **Unrestricted**.
-5. Tap **Import Music** to add device audio files, or open **Channel** to connect your deployed HTTPS backend from `/backend`.
+## Installation & OEM Battery Tips
+1. Transfer `app/build/outputs/apk/debug/app-debug.apk` (or download from GitHub Actions artifact `you-musician-universal-debug-apk`) to your Android phone.
+2. Tap the APK to install (enable **Install unknown apps** if prompted).
+3. Allow **Notifications** on Android 13+ for lock-screen controls.
+4. For uninterrupted background playback, open **Settings → Device Compatibility → Open App Battery & Notification Settings** inside the app and follow your brand's guidance:
+   - **Samsung (One UI):** Battery → Unrestricted.
+   - **Xiaomi / Redmi (MIUI/HyperOS):** No restrictions + enable Autostart.
+   - **Realme / Oppo / OnePlus:** Allow background activity.
+   - **Vivo (Funtouch/OriginOS):** High background power usage.
+   - **Infinix / Tecno (XOS/HiOS):** Exclude from Power Marathon / enable Auto-start.
+   - **Google Pixel / Motorola / Nokia:** Battery → Unrestricted.
 
-## GitHub Actions CI/CD
-The workflow at `.github/workflows/android-build.yml` automatically:
-1. Scans `app/src/` to ensure no Telegram Bot Tokens are embedded.
-2. Runs unit & Robolectric tests (`testDebugUnitTest`).
-3. Builds the Debug APK (`assembleDebug`) and verifies its SHA-256 checksum.
-4. Uploads `you-musician-debug-apk` as a downloadable artifact (and builds/uploads a Release APK if signing secrets are configured).
+## Reports & Workflow
+- GitHub Actions CI: `.github/workflows/android-build.yml`
+- Compatibility & Testing Matrix: `COMPATIBILITY_AND_TEST_REPORT.md`
+- Secure Telegram Backend Guide: `backend/README.md`

@@ -14,12 +14,24 @@ android {
 
   defaultConfig {
     applicationId = "com.aistudio.youmusician.kvrtxm"
-    minSdk = 24
+    minSdk = 26
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = 2
+    versionName = "1.1.0"
+
+    // Universal 32-bit and 64-bit ABI support for wide Android smartphone compatibility.
+    ndk {
+      abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+    }
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+  }
+
+  // Produce ONE universal APK containing all compatible ABIs instead of split APKs.
+  splits {
+    abi {
+      isEnable = false
+    }
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -64,6 +76,12 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  packaging {
+    jniLibs {
+      // Uncompressed page-aligned native libraries improve Android 15/16 compatibility.
+      useLegacyPackaging = false
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true

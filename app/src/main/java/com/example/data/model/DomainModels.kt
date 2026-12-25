@@ -35,6 +35,9 @@ enum class AudioQuality(val label: String) {
 
 object MusicCategories {
     val PRESETS = listOf(
+        "Bangla",
+        "Hindi",
+        "English",
         "Worship",
         "Acoustic",
         "Instrumental",

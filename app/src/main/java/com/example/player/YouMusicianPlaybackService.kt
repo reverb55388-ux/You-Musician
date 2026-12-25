@@ -1,6 +1,8 @@
 package com.example.player
 
+import android.app.ActivityManager
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -9,6 +11,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.DefaultMediaNotificationProvider
@@ -29,8 +32,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Foreground Media3 playback service supporting screen-off playback, notification controls,
- * lock screen artwork, headset buttons, Bluetooth controls, and Samsung One UI media shade.
+ * Foreground Media3 playback service optimized across Android 8.0–16+ devices.
+ * Handles screen-off wake locks, audio focus, Bluetooth/headset disconnects,
+ * adaptive RAM buffering, and host-scoped backend authentication.
  */
 class YouMusicianPlaybackService : MediaSessionService() {
 
@@ -76,6 +80,19 @@ class YouMusicianPlaybackService : MediaSessionService() {
         val httpFactory = OkHttpDataSource.Factory(okHttpClient)
         val dataSourceFactory = DefaultDataSource.Factory(this, httpFactory)
 
+        // Adaptive buffer sizing to prevent OOM on low-RAM phones while keeping playback smooth.
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val isLowRam = am?.isLowRamDevice ?: false
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ if (isLowRam) 10_000 else 15_000,
+                /* maxBufferMs = */ if (isLowRam) 30_000 else 50_000,
+                /* bufferForPlaybackMs = */ 1_500,
+                /* bufferForPlaybackAfterRebufferMs = */ 3_000,
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -83,8 +100,10 @@ class YouMusicianPlaybackService : MediaSessionService() {
 
         val player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
 
         val sessionActivityIntent = Intent(this, MainActivity::class.java).apply {

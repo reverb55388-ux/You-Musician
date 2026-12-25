@@ -9,62 +9,63 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import com.example.data.model.ThemeMode
 
 private val YouMusicianDarkColorScheme = darkColorScheme(
-    primary = AmberPrimaryDark,
-    onPrimary = AmberOnPrimaryDark,
-    primaryContainer = AmberContainerDark,
-    onPrimaryContainer = AmberOnContainerDark,
-    secondary = TealSecondaryDark,
-    onSecondary = TealOnSecondaryDark,
-    secondaryContainer = TealContainerDark,
-    onSecondaryContainer = TealOnContainerDark,
-    tertiary = RoseTertiaryDark,
-    onTertiary = RoseOnTertiaryDark,
-    background = ObsidianBackground,
-    onBackground = ChalkOnDark,
-    surface = ObsidianSurface,
-    onSurface = ChalkOnDark,
-    surfaceVariant = ObsidianSurfaceVariant,
-    onSurfaceVariant = SilverMutedDark,
-    surfaceContainerLowest = ObsidianBackground,
-    surfaceContainerLow = ObsidianSurface,
-    surfaceContainer = ObsidianSurfaceVariant,
-    surfaceContainerHigh = ObsidianSurfaceContainerHigh,
-    surfaceContainerHighest = Color(0xFF2D3342),
-    outline = ObsidianOutline,
-    outlineVariant = ObsidianOutlineVariant,
+    primary = ElectricBlueDark,
+    onPrimary = ElectricBlueOnPrimaryDark,
+    primaryContainer = ElectricBlueContainerDark,
+    onPrimaryContainer = ElectricBlueOnContainerDark,
+    secondary = BrandGoldDark,
+    onSecondary = BrandGoldOnSecondaryDark,
+    secondaryContainer = BrandGoldContainerDark,
+    onSecondaryContainer = BrandGoldOnContainerDark,
+    tertiary = HeartRoseDark,
+    onTertiary = HeartRoseOnTertiaryDark,
+    background = MidnightBackground,
+    onBackground = SnowOnDark,
+    surface = MidnightSurface,
+    onSurface = SnowOnDark,
+    surfaceVariant = MidnightSurfaceVariant,
+    onSurfaceVariant = CoolSilverDark,
+    surfaceContainerLowest = MidnightBackground,
+    surfaceContainerLow = MidnightSurface,
+    surfaceContainer = MidnightSurfaceVariant,
+    surfaceContainerHigh = MidnightSurfaceContainerHigh,
+    surfaceContainerHighest = Color(0xFF26336B),
+    outline = MidnightOutline,
+    outlineVariant = MidnightOutlineVariant,
     error = ErrorRedDark,
 )
 
 private val YouMusicianLightColorScheme = lightColorScheme(
-    primary = AmberPrimaryLight,
-    onPrimary = AmberOnPrimaryLight,
-    primaryContainer = AmberContainerLight,
-    onPrimaryContainer = AmberOnContainerLight,
-    secondary = TealSecondaryLight,
-    onSecondary = TealOnSecondaryLight,
-    secondaryContainer = TealContainerLight,
-    onSecondaryContainer = TealOnContainerLight,
-    tertiary = RoseTertiaryLight,
-    onTertiary = RoseOnTertiaryLight,
-    background = IvoryBackground,
-    onBackground = InkOnLight,
-    surface = IvorySurface,
-    onSurface = InkOnLight,
-    surfaceVariant = IvorySurfaceVariant,
+    primary = RoyalBlueLight,
+    onPrimary = RoyalBlueOnPrimaryLight,
+    primaryContainer = RoyalBlueContainerLight,
+    onPrimaryContainer = RoyalBlueOnContainerLight,
+    secondary = BrandGoldLight,
+    onSecondary = BrandGoldOnSecondaryLight,
+    secondaryContainer = BrandGoldContainerLight,
+    onSecondaryContainer = BrandGoldOnContainerLight,
+    tertiary = HeartRoseLight,
+    onTertiary = HeartRoseOnTertiaryLight,
+    background = AlabasterBackground,
+    onBackground = NavyInkLight,
+    surface = AlabasterSurface,
+    onSurface = NavyInkLight,
+    surfaceVariant = AlabasterSurfaceVariant,
     onSurfaceVariant = SlateMutedLight,
-    surfaceContainerLowest = IvorySurface,
-    surfaceContainerLow = IvoryBackground,
-    surfaceContainer = IvorySurfaceVariant,
-    surfaceContainerHigh = IvorySurfaceContainerHigh,
-    surfaceContainerHighest = Color(0xFFDDD7C9),
-    outline = IvoryOutline,
-    outlineVariant = IvoryOutlineVariant,
+    surfaceContainerLowest = AlabasterSurface,
+    surfaceContainerLow = AlabasterBackground,
+    surfaceContainer = AlabasterSurfaceVariant,
+    surfaceContainerHigh = AlabasterSurfaceContainerHigh,
+    surfaceContainerHighest = Color(0xFFCFDAEE),
+    outline = AlabasterOutline,
+    outlineVariant = AlabasterOutlineVariant,
     error = ErrorRedLight,
 )
 
@@ -75,8 +76,6 @@ private val YouMusicianShapes = Shapes(
     large = RoundedCornerShape(22.dp),
     extraLarge = RoundedCornerShape(28.dp),
 )
-
-private fun Color(value: Long) = androidx.compose.ui.graphics.Color(value)
 
 @Composable
 fun YouMusicianTheme(
