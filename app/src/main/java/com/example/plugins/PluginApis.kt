@@ -78,3 +78,13 @@ interface MediaControlsPluginApi : YouMusicianPlugin {
     fun skipIntervalSeconds(): Int
     fun lockScreenActions(): List<String>
 }
+
+interface MediaSourcePluginApi : YouMusicianPlugin {
+    val sourceId: String
+    val displayName: String
+    val supportsAudioStreaming: Boolean
+    val supportsVideoStreaming: Boolean
+    val supportsBackgroundPlayback: Boolean
+    val requiredScopesOrAuthLabel: String
+}
+

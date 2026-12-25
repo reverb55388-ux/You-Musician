@@ -326,23 +326,31 @@ fun TrackRow(
 
 @Composable
 fun SourceBadge(sourceType: String) {
-    val isTelegram = sourceType == TrackSource.TELEGRAM.name
+    val (label, bg, fg) = when (sourceType) {
+        TrackSource.TELEGRAM.name -> Triple(
+            "TG",
+            MaterialTheme.colorScheme.secondaryContainer,
+            MaterialTheme.colorScheme.onSecondaryContainer,
+        )
+        TrackSource.GOOGLE_DRIVE.name -> Triple(
+            "DRIVE",
+            MaterialTheme.colorScheme.primaryContainer,
+            MaterialTheme.colorScheme.onPrimaryContainer,
+        )
+        else -> Triple(
+            "LOCAL",
+            MaterialTheme.colorScheme.surfaceVariant,
+            MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
     Surface(
         shape = RoundedCornerShape(6.dp),
-        color = if (isTelegram) {
-            MaterialTheme.colorScheme.secondaryContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceVariant
-        },
+        color = bg,
     ) {
         Text(
-            text = if (isTelegram) "TG" else "LOCAL",
+            text = label,
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-            color = if (isTelegram) {
-                MaterialTheme.colorScheme.onSecondaryContainer
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
+            color = fg,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
         )
     }
@@ -797,6 +805,12 @@ fun TrackDetailsDialog(
                 if (!track.telegramFileUniqueId.isNullOrBlank()) {
                     MetadataLine("TG Unique", track.telegramFileUniqueId.take(18))
                 }
+                if (!track.driveFolderName.isNullOrBlank()) {
+                    MetadataLine("Drive Folder", track.driveFolderName)
+                }
+                if (!track.driveFileId.isNullOrBlank()) {
+                    MetadataLine("Drive File", track.driveFileId.take(18))
+                }
                 if (!track.telegramPostUrl.isNullOrBlank()) {
                     OutlinedButton(
                         onClick = {
@@ -809,6 +823,20 @@ fun TrackDetailsDialog(
                         Icon(Icons.AutoMirrored.Filled.OpenInNew, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Open in Telegram")
+                    }
+                }
+                if (!track.driveWebViewUrl.isNullOrBlank()) {
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(track.driveWebViewUrl)))
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open in Google Drive")
                     }
                 }
             }

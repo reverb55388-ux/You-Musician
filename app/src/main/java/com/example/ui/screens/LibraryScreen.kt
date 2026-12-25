@@ -76,6 +76,9 @@ import com.example.ui.components.TrackRow
 enum class LibrarySubTab(val label: String) {
     ALL_MEDIA("All Media"),
     ALL_MUSIC("All Music"),
+    TELEGRAM_MUSIC("Telegram Music"),
+    GOOGLE_DRIVE_MUSIC("Google Drive Music"),
+    ALL_VIDEOS("All Videos"),
     AUDIO("Audio"),
     MUSIC_VIDEOS("Music Videos"),
     VIDEOS("Videos"),
@@ -88,6 +91,7 @@ enum class LibrarySubTab(val label: String) {
     LANGUAGE("Language"),
     GENRE("Genre"),
     FAVORITES("Favorites"),
+    RECENTLY_PLAYED("Recently Played"),
     RECENTLY_ADDED("Recently Added"),
     PLAYLISTS("Playlists"),
 }
@@ -128,7 +132,12 @@ fun LibraryScreen(
         }.distinct()
     }
 
-    val sectionBaseItems = remember(selectedSection, uiState.filteredTracks, uiState.tracks, uiState.filter.query) {
+    val sectionBaseItems = remember(
+        selectedSection,
+        uiState.filteredTracks,
+        uiState.tracks,
+        uiState.filter.query,
+    ) {
         val query = uiState.filter.query.trim()
         val matchesQuery: (TrackEntity) -> Boolean = { track ->
             if (query.isBlank()) true
@@ -147,6 +156,9 @@ fun LibraryScreen(
         when (selectedSection) {
             LibrarySubTab.ALL_MEDIA -> uiState.filteredTracks
             LibrarySubTab.ALL_MUSIC -> uiState.filteredTracks.filter { it.resolvedMediaType.isAudioPlayable }
+            LibrarySubTab.TELEGRAM_MUSIC -> uiState.telegramMusicItems.filter(matchesQuery)
+            LibrarySubTab.GOOGLE_DRIVE_MUSIC -> uiState.googleDriveMusicItems.filter(matchesQuery)
+            LibrarySubTab.ALL_VIDEOS -> uiState.allVideoItems.filter(matchesQuery)
             LibrarySubTab.AUDIO -> uiState.tracks.filter { it.resolvedMediaType == MediaType.AUDIO && matchesQuery(it) }
             LibrarySubTab.MUSIC_VIDEOS -> uiState.tracks.filter { it.resolvedMediaType == MediaType.MUSIC_VIDEO && matchesQuery(it) }
             LibrarySubTab.VIDEOS -> uiState.tracks.filter { it.resolvedMediaType == MediaType.VIDEO && matchesQuery(it) }
@@ -154,6 +166,7 @@ fun LibraryScreen(
             LibrarySubTab.IMAGES -> uiState.tracks.filter { it.resolvedMediaType == MediaType.IMAGE && matchesQuery(it) }
             LibrarySubTab.OTHER -> uiState.tracks.filter { it.resolvedMediaType == MediaType.OTHER && matchesQuery(it) }
             LibrarySubTab.FAVORITES -> uiState.tracks.filter { it.isFavorite && matchesQuery(it) }
+            LibrarySubTab.RECENTLY_PLAYED -> uiState.recentlyPlayedItems.filter(matchesQuery)
             LibrarySubTab.RECENTLY_ADDED -> uiState.tracks
                 .filter(matchesQuery)
                 .sortedByDescending { if (it.uploadedAt > 0L) it.uploadedAt else it.addedAt }
@@ -243,6 +256,10 @@ fun LibraryScreen(
                 items(LibrarySubTab.entries) { tab ->
                     val selected = selectedSection == tab
                     val countSuffix = when (tab) {
+                        LibrarySubTab.ALL_MUSIC -> uiState.allMusicItems.size.takeIf { it > 0 }?.let { " ($it)" } ?: ""
+                        LibrarySubTab.TELEGRAM_MUSIC -> uiState.telegramMusicItems.size.takeIf { it > 0 }?.let { " ($it)" } ?: ""
+                        LibrarySubTab.GOOGLE_DRIVE_MUSIC -> uiState.googleDriveMusicItems.size.takeIf { it > 0 }?.let { " ($it)" } ?: ""
+                        LibrarySubTab.ALL_VIDEOS -> uiState.allVideoItems.size.takeIf { it > 0 }?.let { " ($it)" } ?: ""
                         LibrarySubTab.AUDIO -> uiState.audioItems.size.takeIf { it > 0 }?.let { " ($it)" } ?: ""
                         LibrarySubTab.MUSIC_VIDEOS -> uiState.musicVideoItems.size.takeIf { it > 0 }?.let { " ($it)" } ?: ""
                         LibrarySubTab.VIDEOS -> uiState.videoItems.size.takeIf { it > 0 }?.let { " ($it)" } ?: ""
@@ -250,6 +267,7 @@ fun LibraryScreen(
                         LibrarySubTab.IMAGES -> uiState.imageItems.size.takeIf { it > 0 }?.let { " ($it)" } ?: ""
                         LibrarySubTab.OTHER -> uiState.otherItems.size.takeIf { it > 0 }?.let { " ($it)" } ?: ""
                         LibrarySubTab.FAVORITES -> uiState.favoriteTracks.size.takeIf { it > 0 }?.let { " ($it)" } ?: ""
+                        LibrarySubTab.RECENTLY_PLAYED -> uiState.recentlyPlayedItems.size.takeIf { it > 0 }?.let { " ($it)" } ?: ""
                         else -> ""
                     }
                     Surface(
@@ -653,7 +671,11 @@ private fun ImageGalleryCard(
                 val meta = buildString {
                     if (track.width > 0 && track.height > 0) append("${track.width}×${track.height}")
                     else append("Image")
-                    if (track.sourceType == "TELEGRAM") append(" • TG")
+                    when (track.sourceType) {
+                        "TELEGRAM" -> append(" • TG")
+                        "GOOGLE_DRIVE" -> append(" • DRIVE")
+                        else -> append(" • LOCAL")
+                    }
                 }
                 Text(
                     text = meta,

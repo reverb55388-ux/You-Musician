@@ -42,13 +42,16 @@ class PluginManager(
     }
 
     suspend fun getPluginRecordsSnapshot(): List<PluginRecord> {
-        val rows = dao.observeInstalledPlugins()
-        // Use single-shot lookup through registered plugins + stored rows via helper
         val installed = mutableListOf<InstalledPluginEntity>()
         pluginRegistry.keys.forEach { id ->
             dao.getInstalledPlugin(id)?.let(installed::add)
         }
         return buildRecords(installed)
+    }
+
+    suspend fun isPluginEnabled(pluginId: String): Boolean {
+        val row = dao.getInstalledPlugin(pluginId) ?: return false
+        return row.isEnabled && row.failureCount < MAX_CONSECUTIVE_FAILURES
     }
 
     private fun buildRecords(installedRows: List<InstalledPluginEntity>): List<PluginRecord> {

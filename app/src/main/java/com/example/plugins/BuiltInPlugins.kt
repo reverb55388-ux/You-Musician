@@ -15,6 +15,8 @@ private fun signBuiltIn(manifest: PluginManifest): PluginManifest =
 object BuiltInPlugins {
 
     fun all(): List<YouMusicianPlugin> = listOf(
+        SourcePlugins.TelegramLibrarySourcePlugin(),
+        SourcePlugins.GoogleDriveLibrarySourcePlugin(),
         StudioEqPlugin(),
         CinemaVideoPlugin(),
         SmartLibraryShelvesPlugin(),

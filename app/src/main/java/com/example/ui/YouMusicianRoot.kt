@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInVertically
@@ -81,6 +82,7 @@ import com.example.ui.screens.NowPlayingScreen
 import com.example.ui.screens.PlaylistsScreen
 import com.example.ui.screens.PluginCenterScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SourceTab
 import com.example.ui.screens.VideoPlayerScreen
 
 enum class AppTab(
@@ -104,7 +106,9 @@ fun YouMusicianRoot(
     val context = LocalContext.current
     val pluginRecords by viewModel.pluginRecords.collectAsStateWithLifecycle()
     val pluginErrorLogs by viewModel.pluginErrorLogs.collectAsStateWithLifecycle()
+    val driveUiState by viewModel.driveUiState.collectAsStateWithLifecycle()
     var currentTab by remember { mutableStateOf(AppTab.HOME) }
+    var selectedSourceTab by remember { mutableStateOf(SourceTab.TELEGRAM) }
     var selectedLibrarySection by remember { mutableStateOf(LibrarySubTab.ALL_MEDIA) }
     var showSettings by remember { mutableStateOf(false) }
     var showDuplicateDialog by remember { mutableStateOf(false) }
@@ -139,6 +143,12 @@ fun YouMusicianRoot(
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { _ -> /* Background playback remains functional even if declined. */ }
+
+    val driveAuthLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        viewModel.handleDriveAuthIntentResult(result.data)
+    }
 
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -301,7 +311,14 @@ fun YouMusicianRoot(
                                     bottomContentPadding = contentPadding,
                                     onImportClick = launchMediaImport,
                                     onSyncChannelClick = viewModel::syncTelegramChannel,
-                                    onOpenChannelTab = { currentTab = AppTab.CHANNEL },
+                                    onOpenChannelTab = {
+                                        selectedSourceTab = SourceTab.TELEGRAM
+                                        currentTab = AppTab.CHANNEL
+                                    },
+                                    onOpenDriveTab = {
+                                        selectedSourceTab = SourceTab.GOOGLE_DRIVE
+                                        currentTab = AppTab.CHANNEL
+                                    },
                                     onOpenLibrarySection = { section ->
                                         selectedLibrarySection = section
                                         currentTab = AppTab.LIBRARY
@@ -366,6 +383,9 @@ fun YouMusicianRoot(
 
                                 AppTab.CHANNEL -> ChannelScreen(
                                     uiState = uiState,
+                                    driveState = driveUiState,
+                                    selectedSourceTab = selectedSourceTab,
+                                    onSelectSourceTab = { selectedSourceTab = it },
                                     bottomContentPadding = contentPadding,
                                     onSaveBackendConfig = viewModel::saveBackendConfig,
                                     onCheckStatus = { viewModel.checkBackendConnection(forceVerify = false) },
@@ -373,18 +393,58 @@ fun YouMusicianRoot(
                                     onBatchImportJson = viewModel::importExistingChannelJson,
                                     onSyncNow = viewModel::syncTelegramChannel,
                                     onRetrySync = viewModel::retryTelegramSync,
+                                    onDriveConnect = {
+                                        viewModel.startDriveConnect { intentSender ->
+                                            driveAuthLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+                                        }
+                                    },
+                                    onDriveVerify = viewModel::verifyDriveAndLoadRoot,
+                                    onDriveBrowseFolder = { folderId, folderName ->
+                                        viewModel.browseDriveFolder(folderId, folderName)
+                                    },
+                                    onDriveSyncCurrentFolder = { viewModel.syncCurrentDriveFolder() },
+                                    onDriveSearchImport = { query -> viewModel.syncCurrentDriveFolder(query) },
+                                    onDriveDisconnect = viewModel::disconnectGoogleDrive,
                                 )
 
                                 AppTab.PLUGINS -> PluginCenterScreen(
                                     plugins = pluginRecords,
                                     errorLogs = pluginErrorLogs,
                                     deviceProfile = viewModel.deviceProfile,
+                                    telegramStatusLabel = when (val cs = uiState.connectionStatus) {
+                                        is ConnectionStatus.Connected -> "Live: Connected (${cs.info.trackCount} items)"
+                                        is ConnectionStatus.NotVerified -> "Live: Not Verified"
+                                        is ConnectionStatus.Error -> "Live: Connection Issue"
+                                        ConnectionStatus.Checking -> "Live: Verifying…"
+                                        ConnectionStatus.NotConfigured -> "Live: Not Configured"
+                                    },
+                                    telegramConnected = uiState.connectionStatus is ConnectionStatus.Connected,
+                                    driveStatusLabel = when (val ds = driveUiState.connectionStatus) {
+                                        is GoogleDriveConnectionStatus.Connected -> "Live: Connected (${ds.info.email})"
+                                        is GoogleDriveConnectionStatus.TokenExpired -> "Live: Session Expired"
+                                        is GoogleDriveConnectionStatus.Error -> if (ds.isConfigError) "Live: OAuth Setup Needed" else "Live: Error"
+                                        GoogleDriveConnectionStatus.Checking -> "Live: Verifying…"
+                                        GoogleDriveConnectionStatus.NotConnected -> "Live: Not Connected"
+                                    },
+                                    driveConnected = driveUiState.connectionStatus is GoogleDriveConnectionStatus.Connected,
                                     bottomContentPadding = contentPadding,
                                     onInstallPlugin = viewModel::installPlugin,
                                     onToggleEnabled = viewModel::setPluginEnabled,
                                     onUpdatePlugin = viewModel::updatePlugin,
                                     onUninstallPlugin = viewModel::uninstallPlugin,
                                     onHealthCheck = viewModel::runPluginHealthCheck,
+                                    onConfigurePlugin = { pluginId ->
+                                        when (pluginId) {
+                                            "source.telegram_library" -> {
+                                                selectedSourceTab = SourceTab.TELEGRAM
+                                                currentTab = AppTab.CHANNEL
+                                            }
+                                            "source.google_drive" -> {
+                                                selectedSourceTab = SourceTab.GOOGLE_DRIVE
+                                                currentTab = AppTab.CHANNEL
+                                            }
+                                        }
+                                    },
                                     onInstallDeclarativeJson = viewModel::installDeclarativePlugin,
                                     onClearLogs = viewModel::clearPluginLogs,
                                 )

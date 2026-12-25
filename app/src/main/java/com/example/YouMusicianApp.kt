@@ -11,6 +11,8 @@ import com.example.data.import.AudioMetadataExtractor
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.YouMusicianDatabase
 import com.example.data.repository.MusicRepository
+import com.example.network.DualSourceAuthInterceptor
+import com.example.network.drive.GoogleDriveAuthManager
 import com.example.plugins.DeviceProfile
 import com.example.plugins.DeviceProfileProvider
 import com.example.plugins.PluginManager
@@ -29,6 +31,7 @@ class AppContainer(application: Application) {
     val preferencesRepository: PreferencesRepository = PreferencesRepository(application)
     val metadataExtractor: AudioMetadataExtractor = AudioMetadataExtractor(application)
     val deviceProfile: DeviceProfile = DeviceProfileProvider.inspect(application)
+    val driveAuthManager: GoogleDriveAuthManager = GoogleDriveAuthManager(application)
     val pluginManager: PluginManager = PluginManager(
         dao = database.youMusicianDao(),
         deviceProfile = deviceProfile,
@@ -37,6 +40,7 @@ class AppContainer(application: Application) {
         dao = database.youMusicianDao(),
         metadataExtractor = metadataExtractor,
         preferencesRepository = preferencesRepository,
+        driveAuthManager = driveAuthManager,
     )
     val backendHostRef = AtomicReference("")
     val clientKeyRef = AtomicReference("")
@@ -64,8 +68,8 @@ class YouMusicianApp : Application(), ImageLoaderFactory {
     }
 
     /**
-     * Memory- and battery-aware Coil ImageLoader with host-scoped X-Client-Key auth
-     * so Telegram channel images and album artwork thumbnails load securely.
+     * Memory- and battery-aware Coil ImageLoader with host-scoped auth
+     * for Telegram backend covers and Google Drive media thumbnails.
      */
     override fun newImageLoader(): ImageLoader {
         val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
@@ -76,19 +80,13 @@ class YouMusicianApp : Application(), ImageLoaderFactory {
         val okHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
-            .addInterceptor { chain ->
-                val req = chain.request()
-                val configuredHost = container.backendHostRef.get()
-                val key = container.clientKeyRef.get()
-                if (configuredHost.isNotBlank() &&
-                    key.isNotBlank() &&
-                    req.url.host.equals(configuredHost, ignoreCase = true)
-                ) {
-                    chain.proceed(req.newBuilder().header("X-Client-Key", key).build())
-                } else {
-                    chain.proceed(req)
-                }
-            }
+            .addInterceptor(
+                DualSourceAuthInterceptor(
+                    backendHostProvider = { container.backendHostRef.get() },
+                    backendClientKeyProvider = { container.clientKeyRef.get() },
+                    driveAccessTokenProvider = { container.driveAuthManager.currentAccessToken() },
+                ),
+            )
             .build()
 
         return ImageLoader.Builder(this)

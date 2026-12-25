@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddToDrive
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LibraryMusic
@@ -85,6 +86,7 @@ fun HomeScreen(
     onImportClick: () -> Unit,
     onSyncChannelClick: () -> Unit,
     onOpenChannelTab: () -> Unit,
+    onOpenDriveTab: () -> Unit,
     onOpenLibrarySection: (LibrarySubTab) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenSearch: () -> Unit,
@@ -105,6 +107,8 @@ fun HomeScreen(
 
     val shortcuts = listOf(
         MediaShortcut("All Music", uiState.allMusicItems.size, Icons.Filled.LibraryMusic, CategoryBlue, LibrarySubTab.ALL_MUSIC, "circle_all_music"),
+        MediaShortcut("Telegram", uiState.telegramMusicItems.size, Icons.Filled.Sync, Color(0xFF0284C7), LibrarySubTab.TELEGRAM_MUSIC, "circle_telegram"),
+        MediaShortcut("Drive", uiState.googleDriveMusicItems.size, Icons.Filled.AddToDrive, Color(0xFF16A34A), LibrarySubTab.GOOGLE_DRIVE_MUSIC, "circle_drive"),
         MediaShortcut("Audio", uiState.audioItems.size, Icons.Filled.MusicNote, Color(0xFF0EA5E9), LibrarySubTab.AUDIO, "circle_audio"),
         MediaShortcut("Music Videos", uiState.musicVideoItems.size, Icons.Filled.MusicVideo, CategoryOrange, LibrarySubTab.MUSIC_VIDEOS, "circle_music_videos"),
         MediaShortcut("Videos", uiState.videoItems.size, Icons.Filled.Videocam, CategoryPurple, LibrarySubTab.VIDEOS, "circle_videos"),
@@ -230,9 +234,9 @@ fun HomeScreen(
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = if (uiState.tracks.isEmpty()) {
-                            "Sync @YouMusicianLibrary or import media"
+                            "Connect Telegram, Google Drive, or import media"
                         } else {
-                            "${uiState.allMusicItems.size} audio • ${uiState.musicVideoItems.size + uiState.videoItems.size} video • ${uiState.imageItems.size} image"
+                            "${uiState.allMusicItems.size} audio • ${uiState.allVideoItems.size} video • ${uiState.imageItems.size} image"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.White.copy(alpha = 0.86f),
@@ -293,28 +297,38 @@ fun HomeScreen(
 
         // Quick Action Tiles
         item {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    QuickActionPill(
+                        icon = Icons.Filled.Sync,
+                        title = "Telegram Sync",
+                        subtitle = if (uiState.preferences.backendBaseUrl.isBlank()) "@YouMusicianLibrary" else "Refresh now",
+                        accentColor = MaterialTheme.colorScheme.secondary,
+                        onClick = {
+                            if (uiState.preferences.backendBaseUrl.isBlank()) onOpenChannelTab()
+                            else onSyncChannelClick()
+                        },
+                        modifier = Modifier.weight(1f).testTag("home_sync_tile"),
+                    )
+                    QuickActionPill(
+                        icon = Icons.Filled.AddToDrive,
+                        title = "Google Drive",
+                        subtitle = uiState.preferences.driveAccountEmail.ifBlank { "Connect read-only" },
+                        accentColor = Color(0xFF16A34A),
+                        onClick = onOpenDriveTab,
+                        modifier = Modifier.weight(1f).testTag("home_drive_tile"),
+                    )
+                }
                 QuickActionPill(
                     icon = Icons.Filled.FolderOpen,
-                    title = "Import Media",
-                    subtitle = "${uiState.tracks.size} in library",
+                    title = "Import Local Media",
+                    subtitle = "${uiState.tracks.size} total items • ${uiState.telegramItems.size} TG • ${uiState.googleDriveItems.size} Drive",
                     accentColor = MaterialTheme.colorScheme.primary,
                     onClick = onImportClick,
-                    modifier = Modifier.weight(1f).testTag("home_import_tile"),
-                )
-                QuickActionPill(
-                    icon = Icons.Filled.Sync,
-                    title = "Telegram Sync",
-                    subtitle = if (uiState.preferences.backendBaseUrl.isBlank()) "@YouMusicianLibrary" else "Refresh now",
-                    accentColor = MaterialTheme.colorScheme.secondary,
-                    onClick = {
-                        if (uiState.preferences.backendBaseUrl.isBlank()) onOpenChannelTab()
-                        else onSyncChannelClick()
-                    },
-                    modifier = Modifier.weight(1f).testTag("home_sync_tile"),
+                    modifier = Modifier.fillMaxWidth().testTag("home_import_tile"),
                 )
             }
         }

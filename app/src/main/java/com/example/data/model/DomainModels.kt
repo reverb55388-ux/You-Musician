@@ -9,6 +9,7 @@ enum class ThemeMode(val label: String) {
 enum class TrackSource(val label: String) {
     LOCAL("Device"),
     TELEGRAM("Telegram"),
+    GOOGLE_DRIVE("Google Drive"),
 }
 
 enum class MediaType(val label: String, val shortBadge: String) {

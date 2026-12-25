@@ -58,23 +58,18 @@ class YouMusicianPlaybackService : MediaSessionService() {
             }
         }
 
-        // Only attach X-Client-Key when streaming from the user's configured backend host.
+        // Only attach X-Client-Key to configured Telegram host and Bearer token to www.googleapis.com.
+        val appContainer = (application as? YouMusicianApp)?.container
         val okHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
-            .addInterceptor { chain ->
-                val req = chain.request()
-                val configuredHost = backendHostRef.get()
-                val key = clientKeyRef.get()
-                if (configuredHost.isNotBlank() &&
-                    key.isNotBlank() &&
-                    req.url.host.equals(configuredHost, ignoreCase = true)
-                ) {
-                    chain.proceed(req.newBuilder().header("X-Client-Key", key).build())
-                } else {
-                    chain.proceed(req)
-                }
-            }
+            .addInterceptor(
+                com.example.network.DualSourceAuthInterceptor(
+                    backendHostProvider = { backendHostRef.get() },
+                    backendClientKeyProvider = { clientKeyRef.get() },
+                    driveAccessTokenProvider = { appContainer?.driveAuthManager?.currentAccessToken() },
+                ),
+            )
             .build()
 
         val httpFactory = OkHttpDataSource.Factory(okHttpClient)

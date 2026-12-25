@@ -22,8 +22,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddToDrive
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.GraphicEq
@@ -32,6 +34,7 @@ import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -84,12 +87,17 @@ fun PluginCenterScreen(
     plugins: List<PluginRecord>,
     errorLogs: List<PluginErrorLogEntity>,
     deviceProfile: DeviceProfile?,
+    telegramStatusLabel: String,
+    telegramConnected: Boolean,
+    driveStatusLabel: String,
+    driveConnected: Boolean,
     bottomContentPadding: PaddingValues,
     onInstallPlugin: (String, Set<PluginPermission>) -> Unit,
     onToggleEnabled: (String, Boolean) -> Unit,
     onUpdatePlugin: (String) -> Unit,
     onUninstallPlugin: (String) -> Unit,
     onHealthCheck: (String) -> Unit,
+    onConfigurePlugin: (String) -> Unit,
     onInstallDeclarativeJson: (String, (Boolean, String) -> Unit) -> Unit,
     onClearLogs: () -> Unit,
 ) {
@@ -242,7 +250,7 @@ fun PluginCenterScreen(
             }
         }
 
-        // Plugin store items
+        // Plugin store items (Media Source plugins pinned first)
         if (filtered.isEmpty()) {
             item {
                 Surface(
@@ -259,14 +267,55 @@ fun PluginCenterScreen(
                 }
             }
         } else {
-            items(filtered, key = { it.manifest.id }) { record ->
-                PluginStoreCard(
-                    record = record,
-                    onClickDetails = { pluginForDetails = record },
-                    onInstallClick = { pluginForApproval = record },
-                    onToggleEnabled = { enabled -> onToggleEnabled(record.manifest.id, enabled) },
-                    onUpdateClick = { onUpdatePlugin(record.manifest.id) },
-                )
+            val sourcePlugins = filtered.filter { PluginCapability.MEDIA_SOURCE in it.manifest.capabilities }
+            val otherPlugins = filtered.filter { PluginCapability.MEDIA_SOURCE !in it.manifest.capabilities }
+
+            if (sourcePlugins.isNotEmpty()) {
+                item {
+                    Text(
+                        text = "Media Source Plugins",
+                        style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+                items(sourcePlugins, key = { it.manifest.id }) { record ->
+                    val (liveLabel, liveOk) = when (record.manifest.id) {
+                        "source.telegram_library" -> telegramStatusLabel to telegramConnected
+                        "source.google_drive" -> driveStatusLabel to driveConnected
+                        else -> null to false
+                    }
+                    PluginStoreCard(
+                        record = record,
+                        liveStatusLabel = liveLabel,
+                        liveStatusConnected = liveOk,
+                        onClickDetails = { pluginForDetails = record },
+                        onInstallClick = { pluginForApproval = record },
+                        onToggleEnabled = { enabled -> onToggleEnabled(record.manifest.id, enabled) },
+                        onUpdateClick = { onUpdatePlugin(record.manifest.id) },
+                        onConfigureClick = { onConfigurePlugin(record.manifest.id) },
+                    )
+                }
+            }
+
+            if (otherPlugins.isNotEmpty()) {
+                if (sourcePlugins.isNotEmpty()) {
+                    item {
+                        Text(
+                            text = "App Feature Plugins",
+                            style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                }
+                items(otherPlugins, key = { it.manifest.id }) { record ->
+                    PluginStoreCard(
+                        record = record,
+                        onClickDetails = { pluginForDetails = record },
+                        onInstallClick = { pluginForApproval = record },
+                        onToggleEnabled = { enabled -> onToggleEnabled(record.manifest.id, enabled) },
+                        onUpdateClick = { onUpdatePlugin(record.manifest.id) },
+                    )
+                }
             }
         }
 
@@ -374,13 +423,21 @@ fun PluginCenterScreen(
 @Composable
 private fun PluginStoreCard(
     record: PluginRecord,
+    liveStatusLabel: String? = null,
+    liveStatusConnected: Boolean = false,
     onClickDetails: () -> Unit,
     onInstallClick: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
     onUpdateClick: () -> Unit,
+    onConfigureClick: (() -> Unit)? = null,
 ) {
     val m = record.manifest
     val primaryCap = m.capabilities.firstOrNull() ?: PluginCapability.METADATA
+    val cardIcon = when (m.id) {
+        "source.google_drive" -> Icons.Filled.AddToDrive
+        "source.telegram_library" -> Icons.Filled.CloudSync
+        else -> capabilityIcon(primaryCap)
+    }
 
     Card(
         shape = RoundedCornerShape(18.dp),
@@ -400,7 +457,7 @@ private fun PluginStoreCard(
                         .background(MaterialTheme.colorScheme.primaryContainer),
                 ) {
                     Icon(
-                        imageVector = capabilityIcon(primaryCap),
+                        imageVector = cardIcon,
                         contentDescription = primaryCap.label,
                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
@@ -446,6 +503,28 @@ private fun PluginStoreCard(
                 overflow = TextOverflow.Ellipsis,
             )
 
+            liveStatusLabel?.let { label ->
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (liveStatusConnected) {
+                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (liveStatusConnected) {
+                            MaterialTheme.colorScheme.secondary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
             if (!record.compatibility.compatible) {
                 Text(
                     text = record.compatibility.reasons.firstOrNull().orEmpty(),
@@ -469,6 +548,16 @@ private fun PluginStoreCard(
                         modifier = Modifier.heightIn(min = 48.dp).testTag("plugin_update_${m.id}"),
                     ) {
                         Text("Update v${m.latestVersion}")
+                    }
+                }
+                if (onConfigureClick != null) {
+                    OutlinedButton(
+                        onClick = onConfigureClick,
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("plugin_configure_${m.id}"),
+                    ) {
+                        Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Configure")
                     }
                 }
                 OutlinedButton(
@@ -520,6 +609,7 @@ private fun capabilityIcon(cap: PluginCapability): ImageVector = when (cap) {
     PluginCapability.AUDIO -> Icons.Filled.GraphicEq
     PluginCapability.VIDEO -> Icons.Filled.VideoLibrary
     PluginCapability.MUSIC_LIBRARY -> Icons.Filled.LibraryMusic
+    PluginCapability.MEDIA_SOURCE -> Icons.Filled.CloudSync
     PluginCapability.METADATA -> Icons.Filled.Tune
     PluginCapability.LYRICS -> Icons.Filled.Lyrics
     PluginCapability.PLAYLISTS -> Icons.Filled.PlaylistPlay

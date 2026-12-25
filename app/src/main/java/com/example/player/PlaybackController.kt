@@ -321,9 +321,11 @@ class PlaybackController(
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
                 "Network error while streaming audio. Check your connection and backend URL."
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
+                "Stream authorization failed or expired. Reconnect Google Drive or verify your Telegram backend in Sources."
             PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
             PlaybackException.ERROR_CODE_IO_NO_PERMISSION ->
-                "Audio file could not be opened. Re-import the track from your device."
+                "Media file could not be opened. Check permissions or reconnect your source."
             PlaybackException.ERROR_CODE_DECODING_FAILED,
             PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ->
                 "Unsupported audio format or corrupted file."

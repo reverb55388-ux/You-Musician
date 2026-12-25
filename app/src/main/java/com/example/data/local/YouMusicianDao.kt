@@ -37,6 +37,9 @@ interface YouMusicianDao {
     @Query("SELECT * FROM tracks WHERE telegramFileId = :fileId LIMIT 1")
     suspend fun findByTelegramFileId(fileId: String): TrackEntity?
 
+    @Query("SELECT * FROM tracks WHERE driveFileId = :driveFileId LIMIT 1")
+    suspend fun findByDriveFileId(driveFileId: String): TrackEntity?
+
     @Query("SELECT * FROM tracks WHERE metadataFingerprint = :fingerprint LIMIT 1")
     suspend fun findByMetadataFingerprint(fingerprint: String): TrackEntity?
 

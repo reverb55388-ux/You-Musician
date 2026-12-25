@@ -21,16 +21,28 @@ import com.example.network.ChannelStatusDto
 import com.example.network.SecurityValidator
 import com.example.network.TelegramBackendClient
 import com.example.network.UpdateTrackMetadataRequestDto
+import com.example.network.drive.DriveAboutDto
+import com.example.network.drive.DriveApiException
+import com.example.network.drive.DriveFolderItem
+import com.example.network.drive.DriveVerificationInfo
+import com.example.network.drive.GoogleDriveApi
+import com.example.network.drive.GoogleDriveAuthManager
+import com.example.network.drive.GoogleDriveClient
+import com.example.network.drive.GoogleDriveConnectionEvaluator
+import com.example.network.drive.GoogleDriveMediaClassifier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.time.Instant
 
 class MusicRepository(
     private val dao: YouMusicianDao,
     private val metadataExtractor: AudioMetadataExtractor,
     private val preferencesRepository: PreferencesRepository,
+    private val driveAuthManager: GoogleDriveAuthManager? = null,
+    private val driveApiFactory: ((() -> String?) -> GoogleDriveApi) = { provider -> GoogleDriveClient.create(provider) },
 ) {
     val allTracks: Flow<List<TrackEntity>> = dao.observeAllTracks()
     val playlistsWithTracks: Flow<List<PlaylistWithTracks>> = dao.observePlaylistsWithTracks()
@@ -170,6 +182,7 @@ class MusicRepository(
         val existingUnique = candidate.telegramFileUniqueId?.let { dao.findByTelegramFileUniqueId(it) }
         val existingHash = dao.findByContentHash(candidate.contentHash)
         val existingTg = candidate.telegramFileId?.let { dao.findByTelegramFileId(it) }
+        val existingDrive = candidate.driveFileId?.let { dao.findByDriveFileId(it) }
         // Don't collapse distinct images/attachments sharing generic captions
         val isGenericVisual = candidate.resolvedMediaType == MediaType.IMAGE || candidate.resolvedMediaType == MediaType.OTHER
         val existingMeta = if (isGenericVisual) null else dao.findByMetadataFingerprint(candidate.metadataFingerprint)
@@ -182,6 +195,8 @@ class MusicRepository(
             existingByMetadata = existingMeta,
             telegramFileUniqueId = candidate.telegramFileUniqueId,
             existingByTelegramUniqueId = existingUnique,
+            driveFileId = candidate.driveFileId,
+            existingByDriveFileId = existingDrive,
         )
         if (result is DuplicateCheckResult.Unique || !skipDuplicates) {
             dao.insertTrack(candidate)
@@ -204,7 +219,8 @@ class MusicRepository(
                 when (insertTrackWithDuplicateCheck(extracted.track, skipDuplicates)) {
                     is DuplicateCheckResult.Unique -> imported++
                     is DuplicateCheckResult.ExactHashDuplicate,
-                    is DuplicateCheckResult.TelegramFileDuplicate -> {
+                    is DuplicateCheckResult.TelegramFileDuplicate,
+                    is DuplicateCheckResult.DriveFileDuplicate -> {
                         if (skipDuplicates) {
                             exactDupes++
                             skippedNames.add("${extracted.track.title} (exact duplicate)")
@@ -402,6 +418,7 @@ class MusicRepository(
                         }
                     }
                     is DuplicateCheckResult.TelegramFileDuplicate,
+                    is DuplicateCheckResult.DriveFileDuplicate,
                     is DuplicateCheckResult.ExactHashDuplicate -> {
                         exactDupes++
                         skippedNames.add("${entity.title} (already synced)")
@@ -448,6 +465,159 @@ class MusicRepository(
                     ),
                 )
             }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Google Drive official API v3 operations (independent from Telegram)
+    // ------------------------------------------------------------------
+
+    private fun requireDriveApi(): GoogleDriveApi {
+        val auth = driveAuthManager
+            ?: throw DriveApiException.TokenExpired("Google Drive authentication manager is unavailable.")
+        if (!auth.hasActiveSession()) {
+            throw DriveApiException.TokenExpired("Connect your Google account to verify Google Drive.")
+        }
+        return driveApiFactory { auth.currentAccessToken() }
+    }
+
+    suspend fun verifyGoogleDriveConnection(): Result<DriveVerificationInfo> = withContext(Dispatchers.IO) {
+        try {
+            val api = requireDriveApi()
+            val about: DriveAboutDto = api.getAbout()
+            val nowIso = Instant.now().toString()
+            when (val eval = GoogleDriveConnectionEvaluator.evaluateAbout(about, nowIso)) {
+                is GoogleDriveConnectionEvaluator.Evaluation.Verified -> {
+                    preferencesRepository.setDriveAccount(eval.info.email, eval.info.displayName)
+                    Result.success(eval.info)
+                }
+                is GoogleDriveConnectionEvaluator.Evaluation.Unverified -> {
+                    Result.failure(DriveApiException.AccessDenied(eval.reason))
+                }
+            }
+        } catch (err: Throwable) {
+            val mapped = GoogleDriveClient.mapError(err)
+            if (mapped is DriveApiException.TokenExpired) {
+                driveAuthManager?.clearInvalidToken()
+            }
+            Result.failure(mapped)
+        }
+    }
+
+    suspend fun browseDriveFolders(parentFolderId: String = "root"): Result<List<DriveFolderItem>> = withContext(Dispatchers.IO) {
+        try {
+            val api = requireDriveApi()
+            val resp = api.listFiles(
+                query = GoogleDriveMediaClassifier.buildFolderBrowseQuery(parentFolderId),
+                pageSize = 100,
+                orderBy = "name",
+            )
+            val folders = resp.files
+                .filter { it.mimeType == GoogleDriveMediaClassifier.FOLDER_MIME_TYPE && it.id.isNotBlank() }
+                .map { DriveFolderItem(id = it.id, name = it.name, modifiedTime = it.modifiedTime.orEmpty()) }
+            Result.success(folders)
+        } catch (err: Throwable) {
+            val mapped = GoogleDriveClient.mapError(err)
+            if (mapped is DriveApiException.TokenExpired) {
+                driveAuthManager?.clearInvalidToken()
+            }
+            Result.failure(mapped)
+        }
+    }
+
+    suspend fun syncGoogleDriveFolder(
+        folderId: String,
+        folderName: String,
+        searchQuery: String = "",
+        silent: Boolean = false,
+    ): Result<ImportReport> = withContext(Dispatchers.IO) {
+        try {
+            val api = requireDriveApi()
+            val prefs = preferencesRepository.getSnapshot()
+            var pageToken: String? = null
+            var pagesFetched = 0
+            var imported = 0
+            var exactDupes = 0
+            var metaDupes = 0
+            var failed = 0
+            val skippedNames = mutableListOf<String>()
+            val failedNames = mutableListOf<String>()
+
+            do {
+                val resp = api.listFiles(
+                    query = GoogleDriveMediaClassifier.buildMediaListQuery(folderId, searchQuery),
+                    pageSize = 100,
+                    pageToken = pageToken,
+                )
+                for (file in resp.files) {
+                    val entity = GoogleDriveMediaClassifier.toTrackEntity(file, folderId, folderName)
+                        ?: continue
+                    when (insertTrackWithDuplicateCheck(entity, skipDuplicates = prefs.skipDuplicatesOnImport)) {
+                        is DuplicateCheckResult.Unique -> imported++
+                        is DuplicateCheckResult.DriveFileDuplicate,
+                        is DuplicateCheckResult.TelegramFileDuplicate,
+                        is DuplicateCheckResult.ExactHashDuplicate -> {
+                            exactDupes++
+                            skippedNames.add("${entity.title} (already synced)")
+                        }
+                        is DuplicateCheckResult.MetadataDuplicate -> {
+                            metaDupes++
+                            skippedNames.add("${entity.title} (matching metadata)")
+                        }
+                    }
+                }
+                pageToken = resp.nextPageToken
+                pagesFetched++
+            } while (!pageToken.isNullOrBlank() && pagesFetched < 5)
+
+            val nowIso = Instant.now().toString()
+            preferencesRepository.setDriveLastSyncedAt(nowIso)
+            if (searchQuery.isBlank() && !folderId.equals("all", ignoreCase = true)) {
+                preferencesRepository.setDriveFolder(folderId, folderName)
+            }
+
+            if (!silent || imported > 0) {
+                dao.insertSyncLog(
+                    SyncLogEntity(
+                        source = "GOOGLE_DRIVE_SYNC",
+                        importedCount = imported,
+                        skippedDuplicates = exactDupes + metaDupes,
+                        failedCount = failed,
+                        status = if (failed == 0) "SUCCESS" else "PARTIAL",
+                        message = "Synced $imported new item(s) from Google Drive ($folderName), skipped ${exactDupes + metaDupes} duplicate(s).",
+                    ),
+                )
+            }
+
+            Result.success(
+                ImportReport(
+                    importedCount = imported,
+                    exactDuplicatesSkipped = exactDupes,
+                    metadataDuplicatesSkipped = metaDupes,
+                    failedCount = failed,
+                    skippedItems = skippedNames,
+                    failedItems = failedNames,
+                    sourceLabel = "Google Drive • $folderName",
+                ),
+            )
+        } catch (err: Throwable) {
+            val mapped = GoogleDriveClient.mapError(err)
+            if (mapped is DriveApiException.TokenExpired) {
+                driveAuthManager?.clearInvalidToken()
+            }
+            if (!silent) {
+                dao.insertSyncLog(
+                    SyncLogEntity(
+                        source = "GOOGLE_DRIVE_SYNC",
+                        importedCount = 0,
+                        skippedDuplicates = 0,
+                        failedCount = 0,
+                        status = "ERROR",
+                        message = mapped.message ?: "Unable to sync Google Drive.",
+                    ),
+                )
+            }
+            Result.failure(mapped)
         }
     }
 }

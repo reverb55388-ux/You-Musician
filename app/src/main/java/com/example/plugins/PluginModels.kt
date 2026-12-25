@@ -10,6 +10,7 @@ enum class PluginCapability(val label: String) {
     NOTIFICATIONS("Notifications"),
     BLUETOOTH("Bluetooth"),
     MEDIA_CONTROLS("Media Controls"),
+    MEDIA_SOURCE("Media Source"),
 }
 
 enum class PluginPermissionRisk(val label: String) {
@@ -28,6 +29,8 @@ enum class PluginPermission(val label: String, val description: String, val risk
     POST_NOTIFICATIONS("Notifications", "Customize playback notification layout metadata.", PluginPermissionRisk.MEDIUM),
     BLUETOOTH_AUDIO("Bluetooth Audio", "Read Bluetooth headset connection preferences.", PluginPermissionRisk.MEDIUM),
     MEDIA_SESSION_CONTROLS("Media Controls", "Customize lock-screen and headset skip actions.", PluginPermissionRisk.MEDIUM),
+    REMOTE_CHANNEL_PROXY("Telegram Channel Proxy", "Connect via your HTTPS backend proxy (no Bot Token in APK).", PluginPermissionRisk.SENSITIVE),
+    GOOGLE_DRIVE_READ("Google Drive Read-Only", "Browse folders and stream audio/video via OAuth 2.0 (drive.readonly).", PluginPermissionRisk.SENSITIVE),
 }
 
 enum class PluginTrustLevel(val label: String) {

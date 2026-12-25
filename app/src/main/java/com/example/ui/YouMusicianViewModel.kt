@@ -21,10 +21,15 @@ import com.example.data.model.SortOption
 import com.example.data.model.SyncLogEntity
 import com.example.data.model.ThemeMode
 import com.example.data.model.TrackEntity
+import com.example.data.model.TrackSource
 import com.example.network.ChannelConnectionEvaluator
 import com.example.network.ChannelStatusDto
 import com.example.network.SecurityValidator
 import com.example.network.UrlValidationResult
+import com.example.network.drive.DriveApiException
+import com.example.network.drive.DriveAuthOutcome
+import com.example.network.drive.DriveFolderItem
+import com.example.network.drive.DriveVerificationInfo
 import com.example.player.PlaybackController
 import com.example.player.PlaybackUiState
 import com.example.plugins.DeviceProfile
@@ -45,6 +50,31 @@ sealed class ConnectionStatus {
     data class Connected(val info: ChannelStatusDto) : ConnectionStatus()
     data class NotVerified(val info: ChannelStatusDto, val reason: String) : ConnectionStatus()
     data class Error(val message: String) : ConnectionStatus()
+}
+
+sealed class GoogleDriveConnectionStatus {
+    data object NotConnected : GoogleDriveConnectionStatus()
+    data object Checking : GoogleDriveConnectionStatus()
+    data class Connected(val info: DriveVerificationInfo) : GoogleDriveConnectionStatus()
+    data class TokenExpired(val reason: String) : GoogleDriveConnectionStatus()
+    data class Error(val message: String, val isConfigError: Boolean = false) : GoogleDriveConnectionStatus()
+}
+
+data class DriveBreadcrumb(
+    val id: String,
+    val name: String,
+)
+
+data class GoogleDriveUiState(
+    val connectionStatus: GoogleDriveConnectionStatus = GoogleDriveConnectionStatus.NotConnected,
+    val isSyncing: Boolean = false,
+    val isLoadingFolders: Boolean = false,
+    val folders: List<DriveFolderItem> = emptyList(),
+    val breadcrumbs: List<DriveBreadcrumb> = listOf(DriveBreadcrumb("root", "My Drive")),
+    val lastError: String? = null,
+) {
+    val currentFolder: DriveBreadcrumb
+        get() = breadcrumbs.lastOrNull() ?: DriveBreadcrumb("root", "My Drive")
 }
 
 data class LibraryFilterState(
@@ -82,11 +112,26 @@ data class MainUiState(
     val allMusicItems: List<TrackEntity>
         get() = tracks.filter { it.resolvedMediaType.isAudioPlayable }
 
+    val telegramItems: List<TrackEntity>
+        get() = tracks.filter { it.sourceType == TrackSource.TELEGRAM.name }
+
+    val telegramMusicItems: List<TrackEntity>
+        get() = tracks.filter { it.sourceType == TrackSource.TELEGRAM.name && it.resolvedMediaType.isAudioPlayable }
+
+    val googleDriveItems: List<TrackEntity>
+        get() = tracks.filter { it.sourceType == TrackSource.GOOGLE_DRIVE.name }
+
+    val googleDriveMusicItems: List<TrackEntity>
+        get() = tracks.filter { it.sourceType == TrackSource.GOOGLE_DRIVE.name && it.resolvedMediaType.isAudioPlayable }
+
     val musicVideoItems: List<TrackEntity>
         get() = tracks.filter { it.resolvedMediaType == MediaType.MUSIC_VIDEO }
 
     val videoItems: List<TrackEntity>
         get() = tracks.filter { it.resolvedMediaType == MediaType.VIDEO }
+
+    val allVideoItems: List<TrackEntity>
+        get() = tracks.filter { it.resolvedMediaType.isVideoPlayable }
 
     val voiceItems: List<TrackEntity>
         get() = tracks.filter { it.resolvedMediaType == MediaType.VOICE }
@@ -96,6 +141,9 @@ data class MainUiState(
 
     val otherItems: List<TrackEntity>
         get() = tracks.filter { it.resolvedMediaType == MediaType.OTHER }
+
+    val recentlyPlayedItems: List<TrackEntity>
+        get() = tracks.filter { (it.lastPlayedAt ?: 0L) > 0L }.sortedByDescending { it.lastPlayedAt ?: 0L }
 
     val queueTracks: List<TrackEntity>
         get() = playback.queueTrackIds.mapNotNull { id -> tracks.firstOrNull { it.id == id } }
@@ -107,8 +155,12 @@ class YouMusicianViewModel(application: Application) : AndroidViewModel(applicat
     private val repository = app.container.musicRepository
     private val preferencesRepository = app.container.preferencesRepository
     private val pluginManager = app.container.pluginManager
+    private val driveAuthManager = app.container.driveAuthManager
 
     val deviceProfile: DeviceProfile = app.container.deviceProfile
+
+    private val _driveUiState = MutableStateFlow(GoogleDriveUiState())
+    val driveUiState: StateFlow<GoogleDriveUiState> = _driveUiState.asStateFlow()
 
     val pluginRecords: StateFlow<List<PluginRecord>> = pluginManager.pluginRecords.stateIn(
         scope = viewModelScope,
@@ -574,6 +626,145 @@ class YouMusicianViewModel(application: Application) : AndroidViewModel(applicat
 
     fun clearPluginLogs() {
         viewModelScope.launch { pluginManager.clearLogs() }
+    }
+
+    // Google Drive OAuth 2.0 & API v3 actions (independent from Telegram)
+    fun startDriveConnect(onResolutionRequired: (android.content.IntentSender) -> Unit) {
+        viewModelScope.launch {
+            _driveUiState.update { it.copy(connectionStatus = GoogleDriveConnectionStatus.Checking, lastError = null) }
+            val existingEmail = preferencesRepository.getSnapshot().driveAccountEmail.takeIf { it.isNotBlank() }
+            when (val outcome = driveAuthManager.authorize(existingEmail)) {
+                is DriveAuthOutcome.Authorized -> verifyDriveAndLoadRoot()
+                is DriveAuthOutcome.ResolutionRequired -> onResolutionRequired(outcome.intentSender)
+                is DriveAuthOutcome.Failed -> {
+                    _driveUiState.update {
+                        it.copy(
+                            connectionStatus = GoogleDriveConnectionStatus.Error(outcome.message, outcome.isConfigError),
+                            lastError = outcome.message,
+                        )
+                    }
+                    _snackbarMessage.value = outcome.message
+                }
+            }
+        }
+    }
+
+    fun handleDriveAuthIntentResult(data: android.content.Intent?) {
+        when (val outcome = driveAuthManager.handleAuthorizationIntentResult(data)) {
+            is DriveAuthOutcome.Authorized -> verifyDriveAndLoadRoot()
+            is DriveAuthOutcome.ResolutionRequired -> Unit
+            is DriveAuthOutcome.Failed -> {
+                _driveUiState.update {
+                    it.copy(
+                        connectionStatus = GoogleDriveConnectionStatus.Error(outcome.message, outcome.isConfigError),
+                        lastError = outcome.message,
+                    )
+                }
+                _snackbarMessage.value = outcome.message
+            }
+        }
+    }
+
+    fun verifyDriveAndLoadRoot() {
+        viewModelScope.launch {
+            _driveUiState.update { it.copy(connectionStatus = GoogleDriveConnectionStatus.Checking, lastError = null) }
+            repository.verifyGoogleDriveConnection()
+                .onSuccess { info ->
+                    _driveUiState.update {
+                        it.copy(
+                            connectionStatus = GoogleDriveConnectionStatus.Connected(info),
+                            lastError = null,
+                        )
+                    }
+                    _snackbarMessage.value = "Google Drive verified: ${info.email}"
+                    browseDriveFolder(_driveUiState.value.currentFolder.id, _driveUiState.value.currentFolder.name, pushBreadcrumb = false)
+                }
+                .onFailure { err ->
+                    val status = if (err is DriveApiException.TokenExpired) {
+                        GoogleDriveConnectionStatus.TokenExpired(err.message ?: "Session expired. Reconnect Google Drive.")
+                    } else {
+                        GoogleDriveConnectionStatus.Error(err.message ?: "Google Drive verification failed.")
+                    }
+                    _driveUiState.update { it.copy(connectionStatus = status, lastError = err.message) }
+                    _snackbarMessage.value = err.message ?: "Google Drive verification failed."
+                }
+        }
+    }
+
+    fun browseDriveFolder(folderId: String, folderName: String, pushBreadcrumb: Boolean = true) {
+        viewModelScope.launch {
+            _driveUiState.update { state ->
+                val nextCrumbs = if (pushBreadcrumb) {
+                    val existingIdx = state.breadcrumbs.indexOfFirst { it.id == folderId }
+                    if (existingIdx >= 0) state.breadcrumbs.take(existingIdx + 1)
+                    else state.breadcrumbs + DriveBreadcrumb(folderId, folderName)
+                } else {
+                    state.breadcrumbs
+                }
+                state.copy(isLoadingFolders = true, breadcrumbs = nextCrumbs, lastError = null)
+            }
+            repository.browseDriveFolders(folderId)
+                .onSuccess { folders ->
+                    _driveUiState.update { it.copy(isLoadingFolders = false, folders = folders) }
+                }
+                .onFailure { err ->
+                    val nextConn = if (err is DriveApiException.TokenExpired) {
+                        GoogleDriveConnectionStatus.TokenExpired(err.message ?: "Session expired. Please reconnect.")
+                    } else {
+                        _driveUiState.value.connectionStatus
+                    }
+                    _driveUiState.update {
+                        it.copy(
+                            isLoadingFolders = false,
+                            connectionStatus = nextConn,
+                            lastError = err.message,
+                        )
+                    }
+                }
+        }
+    }
+
+    fun syncCurrentDriveFolder(searchQuery: String = "") {
+        val target = if (searchQuery.isNotBlank()) {
+            DriveBreadcrumb("all", "Search: $searchQuery")
+        } else {
+            _driveUiState.value.currentFolder
+        }
+        viewModelScope.launch {
+            _driveUiState.update { it.copy(isSyncing = true, lastError = null) }
+            repository.syncGoogleDriveFolder(
+                folderId = target.id,
+                folderName = target.name,
+                searchQuery = searchQuery,
+            ).onSuccess { report ->
+                _lastImportReport.value = report
+                _driveUiState.update { it.copy(isSyncing = false) }
+            }.onFailure { err ->
+                val nextConn = if (err is DriveApiException.TokenExpired) {
+                    GoogleDriveConnectionStatus.TokenExpired(err.message ?: "Session expired. Reconnect Google Drive.")
+                } else {
+                    _driveUiState.value.connectionStatus
+                }
+                _driveUiState.update {
+                    it.copy(
+                        isSyncing = false,
+                        connectionStatus = nextConn,
+                        lastError = err.message,
+                    )
+                }
+                _snackbarMessage.value = err.message ?: "Google Drive sync failed."
+            }
+        }
+    }
+
+    fun disconnectGoogleDrive() {
+        viewModelScope.launch {
+            val email = preferencesRepository.getSnapshot().driveAccountEmail.takeIf { it.isNotBlank() }
+            driveAuthManager.revokeAndDisconnect(email)
+            preferencesRepository.clearDriveAccount()
+            _driveUiState.value = GoogleDriveUiState()
+            _snackbarMessage.value = "Google Drive disconnected and access revoked."
+        }
     }
 
     fun clearSnackbar() {

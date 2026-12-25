@@ -29,7 +29,7 @@ import com.example.data.model.TrackEntity
         InstalledPluginEntity::class,
         PluginErrorLogEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class YouMusicianDatabase : RoomDatabase() {
@@ -104,6 +104,18 @@ abstract class YouMusicianDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tracks ADD COLUMN driveFileId TEXT")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN driveFolderId TEXT")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN driveFolderName TEXT")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN driveWebViewUrl TEXT")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_tracks_driveFileId ON tracks(driveFileId)",
+                )
+            }
+        }
+
         @Volatile
         private var instance: YouMusicianDatabase? = null
 
@@ -114,7 +126,7 @@ abstract class YouMusicianDatabase : RoomDatabase() {
                     YouMusicianDatabase::class.java,
                     DB_NAME,
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { instance = it }
             }

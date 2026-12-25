@@ -115,8 +115,13 @@ fun VideoPlayerScreen(
     }
     var retryCounter by remember { mutableStateOf(0) }
 
-    val openInTelegram = {
-        val target = track.telegramPostUrl?.takeIf { it.isNotBlank() } ?: fallbackTelegramUrl
+    val isDriveSource = track.sourceType == com.example.data.model.TrackSource.GOOGLE_DRIVE.name
+    val openExternal = {
+        val target = if (isDriveSource) {
+            track.driveWebViewUrl?.takeIf { it.isNotBlank() } ?: "https://drive.google.com/file/d/${track.driveFileId.orEmpty()}/view"
+        } else {
+            track.telegramPostUrl?.takeIf { it.isNotBlank() } ?: fallbackTelegramUrl
+        }
         runCatching {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
         }
@@ -154,19 +159,13 @@ fun VideoPlayerScreen(
             val okHttpClient = OkHttpClient.Builder()
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(30, TimeUnit.SECONDS)
-                .addInterceptor { chain ->
-                    val req = chain.request()
-                    val configuredHost = app?.container?.backendHostRef?.get().orEmpty()
-                    val key = app?.container?.clientKeyRef?.get().orEmpty()
-                    if (configuredHost.isNotBlank() &&
-                        key.isNotBlank() &&
-                        req.url.host.equals(configuredHost, ignoreCase = true)
-                    ) {
-                        chain.proceed(req.newBuilder().header("X-Client-Key", key).build())
-                    } else {
-                        chain.proceed(req)
-                    }
-                }
+                .addInterceptor(
+                    com.example.network.DualSourceAuthInterceptor(
+                        backendHostProvider = { app?.container?.backendHostRef?.get().orEmpty() },
+                        backendClientKeyProvider = { app?.container?.clientKeyRef?.get().orEmpty() },
+                        driveAccessTokenProvider = { app?.container?.driveAuthManager?.currentAccessToken() },
+                    ),
+                )
                 .build()
             val dsFactory = DefaultDataSource.Factory(context, OkHttpDataSource.Factory(okHttpClient))
             ExoPlayer.Builder(context)
@@ -202,8 +201,16 @@ fun VideoPlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
-                playbackError = error.localizedMessage
-                    ?: "Unable to stream this video. Check your connection or open it directly in Telegram."
+                playbackError = if (error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS && isDriveSource) {
+                    "Google Drive session expired or access denied. Reconnect Google Drive in Sources to resume streaming."
+                } else {
+                    error.localizedMessage
+                        ?: if (isDriveSource) {
+                            "Unable to stream this video from Google Drive. Check your connection or open it in Drive."
+                        } else {
+                            "Unable to stream this video. Check your connection or open it directly in Telegram."
+                        }
+                }
             }
         }
         exoPlayer.addListener(listener)
@@ -340,10 +347,10 @@ fun VideoPlayerScreen(
                                     Text("Retry", color = Color.White)
                                 }
                             }
-                            Button(onClick = { openInTelegram() }) {
+                            Button(onClick = { openExternal() }) {
                                 Icon(Icons.AutoMirrored.Filled.OpenInNew, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Open in Telegram")
+                                Text(if (isDriveSource) "Open in Drive" else "Open in Telegram")
                             }
                         }
                     }
@@ -441,12 +448,12 @@ fun VideoPlayerScreen(
                     }
 
                     OutlinedButton(
-                        onClick = { openInTelegram() },
-                        modifier = Modifier.fillMaxWidth().testTag("video_open_telegram_btn"),
+                        onClick = { openExternal() },
+                        modifier = Modifier.fillMaxWidth().testTag("video_open_external_btn"),
                     ) {
                         Icon(Icons.AutoMirrored.Filled.OpenInNew, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("View Post in Telegram")
+                        Text(if (isDriveSource) "Open in Google Drive" else "View Post in Telegram")
                     }
                 }
             }

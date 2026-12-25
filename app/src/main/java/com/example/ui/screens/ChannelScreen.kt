@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.AddToDrive
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudOff
@@ -40,6 +41,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -61,12 +65,21 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.network.VerificationCheckDto
 import com.example.ui.ConnectionStatus
+import com.example.ui.GoogleDriveUiState
 import com.example.ui.MainUiState
 import com.example.ui.components.FormatUtils
+
+enum class SourceTab(val label: String) {
+    TELEGRAM("Telegram"),
+    GOOGLE_DRIVE("Google Drive"),
+}
 
 @Composable
 fun ChannelScreen(
     uiState: MainUiState,
+    driveState: GoogleDriveUiState,
+    selectedSourceTab: SourceTab,
+    onSelectSourceTab: (SourceTab) -> Unit,
     bottomContentPadding: PaddingValues,
     onSaveBackendConfig: (url: String, clientKey: String, onError: (String) -> Unit) -> Unit,
     onCheckStatus: () -> Unit,
@@ -74,6 +87,12 @@ fun ChannelScreen(
     onBatchImportJson: (rawJson: String, onDone: (Boolean, String) -> Unit) -> Unit,
     onSyncNow: () -> Unit,
     onRetrySync: () -> Unit,
+    onDriveConnect: () -> Unit,
+    onDriveVerify: () -> Unit,
+    onDriveBrowseFolder: (folderId: String, folderName: String) -> Unit,
+    onDriveSyncCurrentFolder: () -> Unit,
+    onDriveSearchImport: (String) -> Unit,
+    onDriveDisconnect: () -> Unit,
 ) {
     val context = LocalContext.current
     var backendUrlInput by remember(uiState.preferences.backendBaseUrl) {
@@ -84,6 +103,7 @@ fun ChannelScreen(
     }
     var validationError by remember { mutableStateOf<String?>(null) }
     var showBatchImportDialog by remember { mutableStateOf(false) }
+    var driveSearchQuery by remember { mutableStateOf("") }
     val statusInfo = when (val s = uiState.connectionStatus) {
         is ConnectionStatus.Connected -> s.info
         is ConnectionStatus.NotVerified -> s.info
@@ -110,16 +130,61 @@ fun ChannelScreen(
     ) {
         item {
             Text(
-                text = "YOU MUSICIAN LIBRARY",
+                text = if (selectedSourceTab == SourceTab.TELEGRAM) "YOU MUSICIAN LIBRARY" else "GOOGLE DRIVE LIBRARY",
                 style = MaterialTheme.typography.headlineLarge,
             )
             Text(
-                text = "Primary Telegram media library synced via @YouMusician_bot",
+                text = if (selectedSourceTab == SourceTab.TELEGRAM) {
+                    "Primary Telegram media source synced via @YouMusician_bot"
+                } else {
+                    "Official Google Drive API v3 read-only source plugin"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
 
+        item {
+            SingleChoiceSegmentedButtonRow(
+                modifier = Modifier.fillMaxWidth().testTag("source_tab_switcher"),
+            ) {
+                SourceTab.entries.forEachIndexed { index, tab ->
+                    SegmentedButton(
+                        selected = selectedSourceTab == tab,
+                        onClick = { onSelectSourceTab(tab) },
+                        shape = SegmentedButtonDefaults.itemShape(
+                            index = index,
+                            count = SourceTab.entries.size,
+                        ),
+                        icon = {
+                            if (tab == SourceTab.TELEGRAM) {
+                                Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                            } else {
+                                Icon(Icons.Filled.AddToDrive, contentDescription = null, modifier = Modifier.size(18.dp))
+                            }
+                        },
+                        modifier = Modifier.testTag("source_tab_${tab.name.lowercase()}"),
+                    ) {
+                        Text(tab.label, maxLines = 1)
+                    }
+                }
+            }
+        }
+
+        if (selectedSourceTab == SourceTab.GOOGLE_DRIVE) {
+            googleDriveSourceItems(
+                uiState = uiState,
+                driveState = driveState,
+                driveSearchQuery = driveSearchQuery,
+                onSearchQueryChange = { driveSearchQuery = it },
+                onConnectClick = onDriveConnect,
+                onVerifyClick = onDriveVerify,
+                onBrowseFolder = onDriveBrowseFolder,
+                onSyncCurrentFolder = onDriveSyncCurrentFolder,
+                onSearchDrive = { onDriveSearchImport(driveSearchQuery) },
+                onDisconnectClick = onDriveDisconnect,
+            )
+        } else {
         // Channel status & live metrics
         item {
             Card(
@@ -596,6 +661,7 @@ fun ChannelScreen(
                     }
                 }
             }
+        }
         }
     }
 
