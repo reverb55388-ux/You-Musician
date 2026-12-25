@@ -20,6 +20,7 @@ import com.example.data.model.SortOption
 import com.example.data.model.SyncLogEntity
 import com.example.data.model.ThemeMode
 import com.example.data.model.TrackEntity
+import com.example.network.ChannelConnectionEvaluator
 import com.example.network.ChannelStatusDto
 import com.example.network.SecurityValidator
 import com.example.network.UrlValidationResult
@@ -38,6 +39,7 @@ sealed class ConnectionStatus {
     data object NotConfigured : ConnectionStatus()
     data object Checking : ConnectionStatus()
     data class Connected(val info: ChannelStatusDto) : ConnectionStatus()
+    data class NotVerified(val info: ChannelStatusDto, val reason: String) : ConnectionStatus()
     data class Error(val message: String) : ConnectionStatus()
 }
 
@@ -230,18 +232,44 @@ class YouMusicianViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun checkBackendConnection() {
+    fun checkBackendConnection(forceVerify: Boolean = false) {
         viewModelScope.launch {
             _connectionStatus.value = ConnectionStatus.Checking
-            repository.checkBackendStatus()
+            repository.checkBackendStatus(forceVerify = forceVerify)
                 .onSuccess { status ->
-                    _connectionStatus.value = ConnectionStatus.Connected(status)
+                    _connectionStatus.value = when (val eval = ChannelConnectionEvaluator.evaluate(status)) {
+                        is ChannelConnectionEvaluator.Evaluation.Verified -> ConnectionStatus.Connected(eval.status)
+                        is ChannelConnectionEvaluator.Evaluation.Unverified -> ConnectionStatus.NotVerified(eval.status, eval.reason)
+                    }
                 }
                 .onFailure { err ->
                     _connectionStatus.value = ConnectionStatus.Error(
                         err.message ?: "Unable to connect to backend.",
                     )
                 }
+        }
+    }
+
+    fun verifyChannelConnection() = checkBackendConnection(forceVerify = true)
+
+    fun importExistingChannelJson(rawJson: String, onDone: (Boolean, String) -> Unit) {
+        viewModelScope.launch {
+            _isSyncing.value = true
+            repository.submitBatchImport(rawJson)
+                .onSuccess { res ->
+                    val summary = "Imported ${res.indexedCount} item(s), skipped ${res.duplicateCount} duplicate(s), ${res.failedCount} failed."
+                    _snackbarMessage.value = summary
+                    onDone(true, summary)
+                    // Pull imported catalog entries into Room immediately
+                    repository.syncFromTelegramBackend(silent = true)
+                    checkBackendConnection(forceVerify = true)
+                }
+                .onFailure { err ->
+                    val msg = err.message ?: "Initial import failed."
+                    _snackbarMessage.value = msg
+                    onDone(false, msg)
+                }
+            _isSyncing.value = false
         }
     }
 

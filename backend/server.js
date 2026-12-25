@@ -17,6 +17,7 @@ const {
   applyMetadataPatch,
   countByMediaType,
 } = require("./lib/catalog");
+const { createTelegramVerifier } = require("./lib/telegramVerifier");
 
 const PORT = Number(process.env.PORT || 8080);
 const BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
@@ -132,11 +133,12 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function telegramApi(method, params = {}, maxRetries = 3) {
-  if (!BOT_TOKEN) {
+async function telegramApi(method, params = {}, maxRetries = 3, tokenOverride = "") {
+  const token = (tokenOverride || BOT_TOKEN || "").trim();
+  if (!token) {
     throw new Error("TELEGRAM_BOT_TOKEN is not configured on the server.");
   }
-  const url = new URL(`https://${TELEGRAM_API_HOST}/bot${BOT_TOKEN}/${method}`);
+  const url = new URL(`https://${TELEGRAM_API_HOST}/bot${token}/${method}`);
   for (const [k, v] of Object.entries(params)) {
     if (v !== undefined && v !== null) {
       url.searchParams.set(k, String(v));
@@ -251,9 +253,13 @@ function processIncomingUpdate(update, options = {}) {
   };
 }
 
-async function syncChannelPostsByPolling() {
-  const targetChannel = CHANNEL_ID || (CHANNEL_USERNAME ? `@${CHANNEL_USERNAME}` : "");
-  if (!BOT_TOKEN || !targetChannel) {
+async function syncChannelPostsByPolling(opts = {}) {
+  const botToken = (opts.botToken !== undefined ? opts.botToken : BOT_TOKEN).trim();
+  const channelId = opts.channelId !== undefined ? opts.channelId : CHANNEL_ID;
+  const channelUsername = opts.channelUsername !== undefined ? opts.channelUsername : CHANNEL_USERNAME;
+  const apiFn = opts.telegramApi || telegramApi;
+  const targetChannel = channelId || (channelUsername ? `@${channelUsername}` : "");
+  if (!botToken || !targetChannel) {
     state.syncStatus = "unconfigured";
     return {
       ok: false,
@@ -265,21 +271,17 @@ async function syncChannelPostsByPolling() {
   }
 
   state.syncStatus = "syncing";
-  try {
-    const chat = await telegramApi("getChat", { chat_id: targetChannel }, 2);
-    if (chat && chat.title) state.channelTitle = cleanText(chat.title, 120);
-    if (chat && chat.username) state.channelUsername = cleanText(chat.username, 80);
-  } catch (err) {
-    console.warn("Could not fetch chat metadata:", err.message);
-  }
+  const chat = await apiFn("getChat", { chat_id: targetChannel }, 2, botToken);
+  if (chat && chat.title) state.channelTitle = cleanText(chat.title, 120);
+  if (chat && chat.username) state.channelUsername = cleanText(chat.username, 80);
 
   let updates;
   try {
-    updates = await telegramApi("getUpdates", {
+    updates = await apiFn("getUpdates", {
       offset: state.lastUpdateId > 0 ? state.lastUpdateId + 1 : undefined,
       limit: 100,
       allowed_updates: JSON.stringify(["channel_post", "edited_channel_post"]),
-    });
+    }, 3, botToken);
   } catch (err) {
     state.syncStatus = "error";
     const msg = String(err.message || "");
@@ -335,6 +337,12 @@ function createApp(options = {}) {
     allowUnauthenticatedRead: ALLOW_UNAUTHENTICATED_READ,
     ...options,
   };
+  const callTelegram = options.telegramApi || telegramApi;
+  const verifier = createTelegramVerifier({
+    telegramApi: callTelegram,
+    getSampleTrack: () => state.tracks.find((t) => t.downloadable !== false && t.fileId) || null,
+    cacheMs: options.verifyCacheMs !== undefined ? options.verifyCacheMs : 30_000,
+  });
 
   const app = express();
   app.disable("x-powered-by");
@@ -401,7 +409,7 @@ function createApp(options = {}) {
     }
 
     try {
-      const fileInfo = await telegramApi("getFile", { file_id: fileId });
+      const fileInfo = await callTelegram("getFile", { file_id: fileId }, 3, opts.botToken);
       if (!fileInfo || !fileInfo.file_path) {
         return res.status(404).json({ ok: false, error: "File not available from Telegram" });
       }
@@ -488,24 +496,33 @@ function createApp(options = {}) {
     }
   });
 
-  app.get("/api/channel/status", requireClientKey, (_req, res) => {
-    const warnings = [];
-    if (!opts.botToken || !(opts.channelId || opts.channelUsername)) {
-      warnings.push("Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHANNEL_ID on the backend server.");
+  async function buildStatusPayload(forceFresh = false) {
+    const verification = await verifier.verify({
+      botToken: opts.botToken,
+      channelId: opts.channelId,
+      channelUsername: opts.channelUsername,
+      forceFresh,
+    });
+    if (verification.channelTitle) {
+      state.channelTitle = verification.channelTitle;
     }
-    if (!opts.webhookSecret) {
-      warnings.push("Set TELEGRAM_WEBHOOK_SECRET to receive new channel posts automatically via webhook.");
+    if (verification.channelUsername) {
+      state.channelUsername = verification.channelUsername;
     }
-    warnings.push("A public channel URL alone does not give Bot API streaming access — add @YouMusician_bot as Administrator in @YouMusicianLibrary.");
-    warnings.push("Standard Telegram Bot API downloads are limited to 20 MB per file.");
+    const warnings = [...verification.errors];
+    if (!opts.webhookSecret && !verification.webhookUrl) {
+      warnings.push("Set TELEGRAM_WEBHOOK_SECRET and register your HTTPS webhook for automatic real-time sync.");
+    }
+    warnings.push("Standard Telegram Bot API streaming is limited to 20 MB per file.");
 
-    res.json({
-      connected: Boolean(opts.botToken && (opts.channelId || opts.channelUsername)),
-      botUsername: BOT_USERNAME,
-      channelTitle: state.channelTitle || CHANNEL_TITLE_DEFAULT,
+    return {
+      // ONLY true when official Bot API getMe + getChat + getChatMember(admin) all passed.
+      connected: verification.verified,
+      botUsername: verification.botUsername || BOT_USERNAME,
+      channelTitle: verification.channelTitle || state.channelTitle || CHANNEL_TITLE_DEFAULT,
       channelInviteUrl: CHANNEL_URL,
-      syncMode: state.syncMode,
-      syncStatus: state.syncStatus,
+      syncMode: verification.webhookUrl ? "webhook" : state.syncMode,
+      syncStatus: verification.verified ? state.syncStatus : "unverified",
       trackCount: state.tracks.length,
       countsByType: countByMediaType(state.tracks),
       duplicateCount: state.duplicateCount,
@@ -514,7 +531,19 @@ function createApp(options = {}) {
       lastSyncedAt: state.lastSyncedAt,
       fileSizeLimitMb: 20,
       warnings,
-    });
+      verification,
+    };
+  }
+
+  app.get("/api/channel/status", requireClientKey, async (req, res) => {
+    const forceFresh = String(req.query.verify || "").toLowerCase() === "true";
+    const payload = await buildStatusPayload(forceFresh);
+    res.json(payload);
+  });
+
+  app.post("/api/channel/verify", requireClientKey, async (_req, res) => {
+    const payload = await buildStatusPayload(true);
+    res.json(payload);
   });
 
   app.get("/api/tracks", requireClientKey, (req, res) => {
@@ -626,11 +655,18 @@ function createApp(options = {}) {
 
   app.post("/api/sync", requireClientKey, async (_req, res) => {
     try {
-      const result = await syncChannelPostsByPolling();
+      const result = await syncChannelPostsByPolling({
+        botToken: opts.botToken,
+        channelId: opts.channelId,
+        channelUsername: opts.channelUsername,
+        telegramApi: callTelegram,
+      });
+      verifier.clearCache();
       res.json(result);
     } catch (err) {
       console.error("Sync failed:", err.message);
       state.syncStatus = "error";
+      verifier.clearCache();
       res.status(502).json({ ok: false, indexedCount: 0, message: err.message });
     }
   });
@@ -639,11 +675,48 @@ function createApp(options = {}) {
     try {
       state.failedUploads = [];
       saveState();
-      const result = await syncChannelPostsByPolling();
+      const result = await syncChannelPostsByPolling({
+        botToken: opts.botToken,
+        channelId: opts.channelId,
+        channelUsername: opts.channelUsername,
+        telegramApi: callTelegram,
+      });
+      verifier.clearCache();
       res.json(result);
     } catch (err) {
       state.syncStatus = "error";
+      verifier.clearCache();
       res.status(502).json({ ok: false, indexedCount: 0, message: err.message });
+    }
+  });
+
+  // Metadata-only check verifying Telegram getFile access before playback
+  app.get("/api/tracks/:fileId/check", requireClientKey, async (req, res) => {
+    const fileId = String(req.params.fileId || "");
+    if (!TELEGRAM_ALLOWED_FILE_ID.test(fileId)) {
+      return res.status(400).json({ ok: false, playable: false, error: "Invalid file ID" });
+    }
+    if (!opts.botToken) {
+      return res.status(503).json({ ok: false, playable: false, error: "Backend bot token not configured" });
+    }
+    try {
+      const info = await callTelegram("getFile", { file_id: fileId }, 2, opts.botToken);
+      const sizeBytes = Number(info?.file_size || 0);
+      const tooLarge = sizeBytes > TELEGRAM_MAX_DOWNLOAD_BYTES;
+      if (!info?.file_path) {
+        return res.status(404).json({ ok: false, playable: false, error: "File not available from Telegram" });
+      }
+      if (tooLarge) {
+        return res.status(413).json({
+          ok: false,
+          playable: false,
+          fileSizeBytes: sizeBytes,
+          error: "Exceeds Telegram Bot API 20 MB limit. Open the post in Telegram.",
+        });
+      }
+      return res.json({ ok: true, playable: true, fileSizeBytes: sizeBytes });
+    } catch (err) {
+      return res.status(502).json({ ok: false, playable: false, error: cleanText(err.message || "Telegram check failed", 180) });
     }
   });
 

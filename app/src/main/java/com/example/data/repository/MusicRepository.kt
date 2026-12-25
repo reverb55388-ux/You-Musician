@@ -15,6 +15,8 @@ import com.example.data.model.PlaylistWithTracks
 import com.example.data.model.SyncLogEntity
 import com.example.data.model.TrackEntity
 import com.example.data.model.TrackSource
+import com.example.network.BatchImportResponseDto
+import com.example.network.ChannelConnectionEvaluator
 import com.example.network.ChannelStatusDto
 import com.example.network.SecurityValidator
 import com.example.network.TelegramBackendClient
@@ -22,6 +24,8 @@ import com.example.network.UpdateTrackMetadataRequestDto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 
 class MusicRepository(
     private val dao: YouMusicianDao,
@@ -250,7 +254,7 @@ class MusicRepository(
         )
     }
 
-    suspend fun checkBackendStatus(): Result<ChannelStatusDto> = withContext(Dispatchers.IO) {
+    suspend fun checkBackendStatus(forceVerify: Boolean = false): Result<ChannelStatusDto> = withContext(Dispatchers.IO) {
         val prefs = preferencesRepository.getSnapshot()
         if (prefs.backendBaseUrl.isBlank()) {
             return@withContext Result.failure(
@@ -259,7 +263,34 @@ class MusicRepository(
         }
         runCatching {
             val api = TelegramBackendClient.create(prefs.backendBaseUrl, prefs.backendClientKey)
-            api.getChannelStatus()
+            if (forceVerify) api.verifyChannel() else api.getChannelStatus()
+        }
+    }
+
+    suspend fun submitBatchImport(rawJson: String): Result<BatchImportResponseDto> = withContext(Dispatchers.IO) {
+        val prefs = preferencesRepository.getSnapshot()
+        if (prefs.backendBaseUrl.isBlank()) {
+            return@withContext Result.failure(
+                IllegalStateException("Configure your secure backend HTTPS URL before importing."),
+            )
+        }
+        val normalized = ChannelConnectionEvaluator.normalizeBatchImportJson(rawJson)
+            .getOrElse { return@withContext Result.failure(it) }
+        runCatching {
+            val api = TelegramBackendClient.create(prefs.backendBaseUrl, prefs.backendClientKey)
+            val body = normalized.toRequestBody("application/json; charset=utf-8".toMediaType())
+            val response = api.batchImportRaw(body)
+            dao.insertSyncLog(
+                SyncLogEntity(
+                    source = "TELEGRAM_SYNC",
+                    importedCount = response.indexedCount,
+                    skippedDuplicates = response.duplicateCount,
+                    failedCount = response.failedCount,
+                    status = if (response.failedCount == 0) "SUCCESS" else "PARTIAL",
+                    message = "Initial import: ${response.indexedCount} added, ${response.duplicateCount} duplicates, ${response.failedCount} failed.",
+                ),
+            )
+            response
         }
     }
 
@@ -275,9 +306,10 @@ class MusicRepository(
         }
         runCatching {
             val api = TelegramBackendClient.create(prefs.backendBaseUrl, prefs.backendClientKey)
-            runCatching {
-                if (retryFailed) api.retrySync() else api.triggerSync()
-            }
+            val syncWarning = runCatching {
+                val res = if (retryFailed) api.retrySync() else api.triggerSync()
+                if (!res.ok && res.message.isNotBlank()) res.message else null
+            }.getOrElse { it.message ?: "Live Telegram sync warning" }
             val response = api.getTracks(limit = 200)
 
             var imported = 0
@@ -286,6 +318,9 @@ class MusicRepository(
             var failed = 0
             val skippedNames = mutableListOf<String>()
             val failedNames = mutableListOf<String>()
+            if (!syncWarning.isNullOrBlank()) {
+                failedNames.add(syncWarning)
+            }
 
             for (dto in response.tracks) {
                 val safeStream = SecurityValidator.sanitizeStreamUrl(prefs.backendBaseUrl, dto.streamUrl)

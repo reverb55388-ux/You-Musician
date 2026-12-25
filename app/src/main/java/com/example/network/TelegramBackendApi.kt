@@ -17,7 +17,10 @@ interface TelegramBackendApi {
     suspend fun getHealth(): HealthResponseDto
 
     @GET("api/channel/status")
-    suspend fun getChannelStatus(): ChannelStatusDto
+    suspend fun getChannelStatus(@Query("verify") verify: Boolean? = null): ChannelStatusDto
+
+    @POST("api/channel/verify")
+    suspend fun verifyChannel(): ChannelStatusDto
 
     @GET("api/tracks")
     suspend fun getTracks(
@@ -30,6 +33,12 @@ interface TelegramBackendApi {
         @Query("limit") limit: Int = 200,
         @Query("offset") offset: Int = 0,
     ): TracksResponseDto
+
+    @POST("api/tracks/batch-import")
+    suspend fun batchImportRaw(@Body body: okhttp3.RequestBody): BatchImportResponseDto
+
+    @GET("api/tracks/{fileId}/check")
+    suspend fun checkTrackStream(@Path("fileId") fileId: String): StreamCheckDto
 
     @POST("api/sync")
     suspend fun triggerSync(): SyncResponseDto

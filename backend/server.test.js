@@ -156,9 +156,12 @@ test("webhook ingests audio, video, and image with countsByType and enforces sec
     assert.equal(mvTracks.countsByType.MUSIC_VIDEO, 1);
     assert.equal(mvTracks.countsByType.IMAGE, 1);
 
-    const statusText = await (
+    const statusJson = await (
       await fetch(`${baseUrl}/api/channel/status`, { headers: { "X-Client-Key": "client_test_key_456" } })
-    ).text();
+    ).json();
+    const statusText = JSON.stringify(statusJson);
+    assert.equal(statusJson.connected, false);
+    assert.equal(statusJson.verification.verified, false);
     assert.ok(!statusText.includes("secret_test_token_123"));
     assert.ok(!statusText.includes("client_test_key_456"));
     assert.equal(getState().tracks.length, 3);

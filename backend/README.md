@@ -51,7 +51,22 @@ curl -X POST "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/setWebhook" \
   }'
 ```
 
+## Live Connectivity & Playback Verification
+Never assume the channel is connected just because env vars are set. `/api/channel/status` and `POST /api/channel/verify` return `connected: true` **only** when Telegram's official Bot API confirms:
+1. `getMe` succeeds (valid token),
+2. `getChat` succeeds for `@YouMusicianLibrary`, and
+3. `getChatMember` confirms the bot is **administrator** or **creator** in the channel.
+
+Run the live self-test on your host with your **fresh** rotated token:
+```bash
+TELEGRAM_BOT_TOKEN=YOUR_NEW_TOKEN \
+TELEGRAM_CHANNEL_USERNAME=YouMusicianLibrary \
+BACKEND_URL=https://YOUR_BACKEND_HOST \
+CLIENT_API_KEY=YOUR_CLIENT_API_KEY \
+npm run verify
+```
+
 ## Streaming, Storage & Known Limitations
-- **On-demand streaming (no cloud duplication):** Audio, video, voice, and images stream directly through `/api/tracks/:fileId/stream` with HTTP `Range` support (`206 Partial Content`). No paid cloud bucket is required.
+- **On-demand streaming (no cloud duplication):** Audio, video, voice, and images stream directly through `/api/tracks/:fileId/stream` with HTTP `Range` support (`206 Partial Content`). No Firebase Storage, Supabase Storage, or paid cloud bucket is used.
 - **20 MB Bot API limit:** Standard `api.telegram.org` bots can only download/stream files up to **20 MB** each. Larger videos/audio files are still indexed with a warning and a direct **Open in Telegram** link (`https://t.me/YouMusicianLibrary/<messageId>`).
 - **Free-tier hosting:** Free Node hosts may sleep after inactivity, wipe ephemeral disks if no volume is mounted for `DATA_DIR`, and enforce monthly outbound bandwidth caps.

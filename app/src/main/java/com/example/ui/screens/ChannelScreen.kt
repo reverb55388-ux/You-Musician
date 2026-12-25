@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -41,6 +42,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -56,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.network.VerificationCheckDto
 import com.example.ui.ConnectionStatus
 import com.example.ui.MainUiState
 import com.example.ui.components.FormatUtils
@@ -66,6 +70,8 @@ fun ChannelScreen(
     bottomContentPadding: PaddingValues,
     onSaveBackendConfig: (url: String, clientKey: String, onError: (String) -> Unit) -> Unit,
     onCheckStatus: () -> Unit,
+    onVerifyConnection: () -> Unit,
+    onBatchImportJson: (rawJson: String, onDone: (Boolean, String) -> Unit) -> Unit,
     onSyncNow: () -> Unit,
     onRetrySync: () -> Unit,
 ) {
@@ -77,7 +83,13 @@ fun ChannelScreen(
         mutableStateOf(uiState.preferences.backendClientKey)
     }
     var validationError by remember { mutableStateOf<String?>(null) }
-    val connectedInfo = (uiState.connectionStatus as? ConnectionStatus.Connected)?.info
+    var showBatchImportDialog by remember { mutableStateOf(false) }
+    val statusInfo = when (val s = uiState.connectionStatus) {
+        is ConnectionStatus.Connected -> s.info
+        is ConnectionStatus.NotVerified -> s.info
+        else -> null
+    }
+    val connectedInfo = (uiState.connectionStatus as? ConnectionStatus.Connected)?.info ?: statusInfo
 
     val audioCount = connectedInfo?.countsByType?.get("AUDIO") ?: uiState.audioItems.size
     val mvCount = connectedInfo?.countsByType?.get("MUSIC_VIDEO") ?: uiState.musicVideoItems.size
@@ -236,20 +248,42 @@ fun ChannelScreen(
                         }
                     }
 
-                    if ((connectedInfo?.failedCount ?: 0) > 0 || uiState.connectionStatus is ConnectionStatus.Error) {
-                        OutlinedButton(
-                            onClick = onRetrySync,
-                            enabled = !uiState.isSyncing && uiState.preferences.backendBaseUrl.isNotBlank(),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("channel_retry_btn"),
-                        ) {
-                            Icon(Icons.Filled.Replay, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Retry Failed Sync")
+                    if ((connectedInfo?.failedCount ?: 0) > 0 || uiState.connectionStatus is ConnectionStatus.Error || uiState.connectionStatus is ConnectionStatus.NotVerified) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = onVerifyConnection,
+                                enabled = !uiState.isSyncing && uiState.preferences.backendBaseUrl.isNotBlank(),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("channel_verify_btn"),
+                            ) {
+                                Icon(Icons.Filled.Refresh, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Verify Live", maxLines = 1)
+                            }
+                            if ((connectedInfo?.failedCount ?: 0) > 0 || uiState.connectionStatus is ConnectionStatus.Error) {
+                                OutlinedButton(
+                                    onClick = onRetrySync,
+                                    enabled = !uiState.isSyncing && uiState.preferences.backendBaseUrl.isNotBlank(),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("channel_retry_btn"),
+                                ) {
+                                    Icon(Icons.Filled.Replay, null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Retry Sync", maxLines = 1)
+                                }
+                            }
                         }
                     }
                 }
+            }
+        }
+
+        // Live Verification Checklist (never fakes Connected)
+        statusInfo?.verification?.let { verification ->
+            item {
+                VerificationChecklistCard(verification = verification)
             }
         }
 
@@ -344,6 +378,17 @@ fun ChannelScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    OutlinedButton(
+                        onClick = { showBatchImportDialog = true },
+                        enabled = uiState.preferences.backendBaseUrl.isNotBlank() && !uiState.isSyncing,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("open_batch_import_btn"),
+                    ) {
+                        Icon(Icons.Filled.CloudUpload, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Import Existing Channel JSON")
+                    }
                 }
             }
         }
@@ -553,6 +598,115 @@ fun ChannelScreen(
             }
         }
     }
+
+    if (showBatchImportDialog) {
+        BatchImportJsonDialog(
+            isSubmitting = uiState.isSyncing,
+            onSubmit = { json, onDone -> onBatchImportJson(json, onDone) },
+            onDismiss = { showBatchImportDialog = false },
+        )
+    }
+}
+
+@Composable
+private fun VerificationChecklistCard(verification: VerificationCheckDto) {
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        modifier = Modifier.fillMaxWidth().testTag("verification_checklist_card"),
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Live Telegram Verification", style = MaterialTheme.typography.titleMedium)
+            CheckRow("Bot Token (getMe)", verification.botOk, verification.botUsername.ifBlank { "Not verified" })
+            CheckRow("Channel Access (getChat)", verification.channelOk, verification.channelTitle.ifBlank { "@YouMusicianLibrary" })
+            CheckRow("Bot Admin Role", verification.botIsAdmin, "Status: ${verification.botMemberStatus}")
+            CheckRow(
+                "Webhook Sync",
+                verification.webhookOk,
+                if (verification.webhookUrl.isNotBlank()) "Pending: ${verification.webhookPendingUpdates}" else "Polling fallback",
+            )
+            verification.sampleStreamOk?.let { ok ->
+                CheckRow("Sample getFile Check", ok, verification.sampleStreamMessage.ifBlank { if (ok) "Streamable" else "Failed" })
+            }
+            if (verification.checkedAt.isNotBlank()) {
+                Text(
+                    text = "Last checked: ${verification.checkedAt}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CheckRow(label: String, passed: Boolean, detail: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Icon(
+            imageVector = if (passed) Icons.Filled.CheckCircle else Icons.Filled.ErrorOutline,
+            contentDescription = null,
+            tint = if (passed) MaterialTheme.colorScheme.secondary else Color(0xFFD97706),
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(label, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
+        Text(detail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun BatchImportJsonDialog(
+    isSubmitting: Boolean,
+    onSubmit: (String, (Boolean, String) -> Unit) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var jsonText by remember { mutableStateOf("") }
+    var feedback by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Initial Import (Existing Posts)") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Paste authorized JSON export from @YouMusicianLibrary (array [...] or {\"items\":[...]}). Media stays on Telegram — nothing is uploaded to Firebase or Supabase.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = jsonText,
+                    onValueChange = {
+                        jsonText = it
+                        feedback = null
+                    },
+                    label = { Text("Channel Export JSON") },
+                    placeholder = { Text("[{\"fileId\":\"...\",\"mediaType\":\"AUDIO\",\"title\":\"...\"}]") },
+                    minLines = 5,
+                    maxLines = 8,
+                    modifier = Modifier.fillMaxWidth().testTag("batch_import_json_input"),
+                )
+                feedback?.let { msg ->
+                    Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !isSubmitting && jsonText.isNotBlank(),
+                onClick = {
+                    onSubmit(jsonText) { ok, msg ->
+                        feedback = msg
+                        if (ok) onDismiss()
+                    }
+                },
+                modifier = Modifier.testTag("batch_import_submit_btn"),
+            ) {
+                Text(if (isSubmitting) "Importing…" else "Import")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
 }
 
 @Composable
@@ -596,20 +750,26 @@ private fun ConnectionStatusBanner(status: ConnectionStatus) {
         ConnectionStatus.NotConfigured -> Quadruple(
             Icons.Filled.CloudOff,
             "Backend Not Configured",
-            "Save your HTTPS backend URL and Client API Key below to sync from @YouMusicianLibrary.",
+            "Save your HTTPS backend URL and Client API Key below to verify @YouMusicianLibrary.",
             MaterialTheme.colorScheme.onSurfaceVariant,
         )
         ConnectionStatus.Checking -> Quadruple(
             Icons.Filled.Refresh,
-            "Checking connection…",
-            "Contacting secure backend proxy.",
+            "Verifying with Telegram…",
+            "Running live Bot API checks (getMe, getChat, getChatMember).",
             MaterialTheme.colorScheme.primary,
         )
         is ConnectionStatus.Connected -> Quadruple(
             Icons.Filled.CheckCircle,
-            "Connected • ${status.info.channelTitle.ifBlank { "YOU MUSICIAN LIBRARY" }}",
-            "${status.info.trackCount} item(s) indexed • ${status.info.fileSizeLimitMb} MB Bot API limit.",
+            "Connected & Verified • ${status.info.channelTitle.ifBlank { "YOU MUSICIAN LIBRARY" }}",
+            "${status.info.trackCount} item(s) indexed • Bot is channel Admin • ${status.info.fileSizeLimitMb} MB limit.",
             MaterialTheme.colorScheme.secondary,
+        )
+        is ConnectionStatus.NotVerified -> Quadruple(
+            Icons.Filled.ErrorOutline,
+            "Not Verified — Action Required",
+            status.reason,
+            Color(0xFFD97706),
         )
         is ConnectionStatus.Error -> Quadruple(
             Icons.Filled.ErrorOutline,

@@ -24,6 +24,25 @@ data class FailedUploadDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class VerificationCheckDto(
+    @Json(name = "verified") val verified: Boolean = false,
+    @Json(name = "botOk") val botOk: Boolean = false,
+    @Json(name = "botUsername") val botUsername: String = "",
+    @Json(name = "channelOk") val channelOk: Boolean = false,
+    @Json(name = "channelTitle") val channelTitle: String = "",
+    @Json(name = "botIsAdmin") val botIsAdmin: Boolean = false,
+    @Json(name = "botMemberStatus") val botMemberStatus: String = "unknown",
+    @Json(name = "webhookOk") val webhookOk: Boolean = false,
+    @Json(name = "webhookUrl") val webhookUrl: String = "",
+    @Json(name = "webhookPendingUpdates") val webhookPendingUpdates: Int = 0,
+    @Json(name = "webhookLastError") val webhookLastError: String = "",
+    @Json(name = "sampleStreamOk") val sampleStreamOk: Boolean? = null,
+    @Json(name = "sampleStreamMessage") val sampleStreamMessage: String = "",
+    @Json(name = "checkedAt") val checkedAt: String = "",
+    @Json(name = "errors") val errors: List<String> = emptyList(),
+)
+
+@JsonClass(generateAdapter = true)
 data class ChannelStatusDto(
     @Json(name = "connected") val connected: Boolean = false,
     @Json(name = "botUsername") val botUsername: String = "@YouMusician_bot",
@@ -39,6 +58,25 @@ data class ChannelStatusDto(
     @Json(name = "lastSyncedAt") val lastSyncedAt: String? = null,
     @Json(name = "fileSizeLimitMb") val fileSizeLimitMb: Int = 20,
     @Json(name = "warnings") val warnings: List<String> = emptyList(),
+    @Json(name = "verification") val verification: VerificationCheckDto? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class StreamCheckDto(
+    @Json(name = "ok") val ok: Boolean = false,
+    @Json(name = "playable") val playable: Boolean = false,
+    @Json(name = "fileSizeBytes") val fileSizeBytes: Long = 0L,
+    @Json(name = "error") val error: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class BatchImportResponseDto(
+    @Json(name = "ok") val ok: Boolean = false,
+    @Json(name = "indexedCount") val indexedCount: Int = 0,
+    @Json(name = "duplicateCount") val duplicateCount: Int = 0,
+    @Json(name = "failedCount") val failedCount: Int = 0,
+    @Json(name = "total") val total: Int = 0,
+    @Json(name = "errors") val errors: List<String> = emptyList(),
 )
 
 @JsonClass(generateAdapter = true)

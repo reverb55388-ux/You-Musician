@@ -361,7 +361,9 @@ fun YouMusicianRoot(
                                     uiState = uiState,
                                     bottomContentPadding = contentPadding,
                                     onSaveBackendConfig = viewModel::saveBackendConfig,
-                                    onCheckStatus = viewModel::checkBackendConnection,
+                                    onCheckStatus = { viewModel.checkBackendConnection(forceVerify = false) },
+                                    onVerifyConnection = viewModel::verifyChannelConnection,
+                                    onBatchImportJson = viewModel::importExistingChannelJson,
                                     onSyncNow = viewModel::syncTelegramChannel,
                                     onRetrySync = viewModel::retryTelegramSync,
                                 )
