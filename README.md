@@ -15,6 +15,8 @@ Native Kotlin & Jetpack Compose music player powered by **AndroidX Media3 ExoPla
 - **Appearance:** Live Dark Mode, Light Mode, and System theme toggle.
 
 ## Build Locally
+> **Requirement:** **JDK 21** (Temurin recommended) is required to run Robolectric 4.16.1 tests against Android 16 (API 36), whose instrumented jar targets Java 21 bytecode (`major version 65`).
+
 ```bash
 # Validate Gradle dependencies
 ./gradlew :app:dependencies --configuration debugRuntimeClasspath
@@ -37,7 +39,7 @@ export KEY_PASSWORD=...
 ```
 
 ## Installation & OEM Battery Tips
-1. Transfer `app/build/outputs/apk/debug/app-debug.apk` (or download from GitHub Actions artifact `you-musician-universal-debug-apk`) to your Android phone.
+1. Transfer `app/build/outputs/apk/debug/app-debug.apk` (or download from GitHub Actions artifact `YOU-MUSICIAN-UNIVERSAL-DEBUG-APK`) to your Android phone.
 2. Tap the APK to install (enable **Install unknown apps** if prompted).
 3. Allow **Notifications** on Android 13+ for lock-screen controls.
 4. For uninterrupted background playback, open **Settings → Device Compatibility → Open App Battery & Notification Settings** inside the app and follow your brand's guidance:
