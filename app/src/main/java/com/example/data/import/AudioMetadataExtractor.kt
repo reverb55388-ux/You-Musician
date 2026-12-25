@@ -71,8 +71,9 @@ class AudioMetadataExtractor(private val context: Context) {
         val parsed = FilenameMetadataParser.parse(displayName, rawGenre)
         val title = rawTitle?.trim()?.takeIf { it.isNotBlank() } ?: parsed.title
         val artist = rawArtist?.trim()?.takeIf { it.isNotBlank() } ?: parsed.artist
-        val album = rawAlbum?.trim()?.takeIf { it.isNotBlank() } ?: "Local Imports"
-        val category = FilenameMetadataParser.inferCategory(rawGenre, "$title $artist")
+        val album = rawAlbum?.trim()?.takeIf { it.isNotBlank() } ?: "Unknown"
+        val genre = rawGenre?.trim()?.takeIf { it.isNotBlank() } ?: "Unknown"
+        val category = if (genre != "Unknown") genre else FilenameMetadataParser.inferCategory(rawGenre, "$title $artist")
 
         val contentHash = runCatching {
             resolver.openInputStream(uri)?.use { stream ->
@@ -91,6 +92,10 @@ class AudioMetadataExtractor(private val context: Context) {
             artist = artist,
             album = album,
             category = category,
+            country = "Unknown",
+            language = "Unknown",
+            genre = genre,
+            originalFilename = displayName,
             durationMs = durationMs.coerceAtLeast(0L),
             uri = uri.toString(),
             sourceType = TrackSource.LOCAL.name,
@@ -99,6 +104,7 @@ class AudioMetadataExtractor(private val context: Context) {
             fileSizeBytes = fileSizeBytes,
             mimeType = mimeType,
             artworkUri = artworkUri,
+            uploadedAt = System.currentTimeMillis(),
             bitrateKbps = bitrateKbps,
             sampleRateHz = sampleRateHz,
         )

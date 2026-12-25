@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,9 +24,11 @@ import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.FileCopy
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.CircularProgressIndicator
@@ -47,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,8 +64,11 @@ import com.example.ui.components.TrackRow
 
 enum class LibrarySubTab(val label: String) {
     SONGS("Songs"),
-    ALBUMS("Albums"),
+    COUNTRY("Country"),
+    LANGUAGE("Language"),
+    GENRE("Genre"),
     ARTISTS("Artists"),
+    ALBUMS("Albums"),
     PLAYLISTS("Playlists"),
 }
 
@@ -82,6 +89,7 @@ fun LibraryScreen(
     onEnqueueNext: (TrackEntity) -> Unit,
     onAddToPlaylist: (TrackEntity) -> Unit,
     onChangeCategory: (TrackEntity) -> Unit,
+    onEditMetadata: (TrackEntity) -> Unit,
     onShowDetails: (TrackEntity) -> Unit,
     onDeleteTrack: (TrackEntity) -> Unit,
 ) {
@@ -100,11 +108,23 @@ fun LibraryScreen(
     }
 
     val albums = remember(uiState.tracks) {
-        uiState.tracks.groupBy { it.album.ifBlank { "Single" } }
+        uiState.tracks.groupBy { it.album.ifBlank { MusicCategories.UNKNOWN } }
             .entries.sortedByDescending { it.value.size }
     }
     val artists = remember(uiState.tracks) {
-        uiState.tracks.groupBy { it.artist.ifBlank { "Unknown Artist" } }
+        uiState.tracks.groupBy { it.artist.ifBlank { MusicCategories.UNKNOWN } }
+            .entries.sortedByDescending { it.value.size }
+    }
+    val countries = remember(uiState.tracks) {
+        uiState.tracks.groupBy { it.country.ifBlank { MusicCategories.UNKNOWN } }
+            .entries.sortedByDescending { it.value.size }
+    }
+    val languages = remember(uiState.tracks) {
+        uiState.tracks.groupBy { it.language.ifBlank { MusicCategories.UNKNOWN } }
+            .entries.sortedByDescending { it.value.size }
+    }
+    val genres = remember(uiState.tracks) {
+        uiState.tracks.groupBy { it.genre.ifBlank { MusicCategories.UNKNOWN } }
             .entries.sortedByDescending { it.value.size }
     }
 
@@ -161,12 +181,9 @@ fun LibraryScreen(
 
             Spacer(Modifier.height(10.dp))
 
-            // Pill tabs: Songs | Albums | Artists | Playlists
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                LibrarySubTab.entries.forEach { tab ->
+            // Scrollable organization tabs: Songs | Country | Language | Genre | Artists | Albums | Playlists
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(LibrarySubTab.entries) { tab ->
                     val selected = subTab == tab
                     Surface(
                         shape = RoundedCornerShape(10.dp),
@@ -176,7 +193,7 @@ fun LibraryScreen(
                             MaterialTheme.colorScheme.surfaceVariant
                         },
                         modifier = Modifier
-                            .weight(1f)
+                            .heightIn(min = 48.dp)
                             .clickable {
                                 if (tab == LibrarySubTab.PLAYLISTS) {
                                     onOpenPlaylistsTab()
@@ -188,7 +205,7 @@ fun LibraryScreen(
                     ) {
                         Box(
                             contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(vertical = 10.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         ) {
                             Text(
                                 text = tab.label,
@@ -211,7 +228,7 @@ fun LibraryScreen(
             OutlinedTextField(
                 value = uiState.filter.query,
                 onValueChange = onQueryChange,
-                placeholder = { Text("Search songs, artists, albums…") },
+                placeholder = { Text("Search song, artist, country, language…") },
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                 trailingIcon = {
                     if (uiState.filter.query.isNotEmpty()) {
@@ -299,8 +316,38 @@ fun LibraryScreen(
                 }
             } else {
                 when (subTab) {
+                    LibrarySubTab.COUNTRY -> {
+                        items(countries, key = { "country_${it.key}" }) { (country, tracks) ->
+                            GroupedCollectionRow(
+                                icon = Icons.Filled.Public,
+                                title = country,
+                                subtitle = "${tracks.size} song${if (tracks.size == 1) "" else "s"}",
+                                onPlay = { onPlayAll(tracks, false) },
+                            )
+                        }
+                    }
+                    LibrarySubTab.LANGUAGE -> {
+                        items(languages, key = { "lang_${it.key}" }) { (language, tracks) ->
+                            GroupedCollectionRow(
+                                icon = Icons.Filled.Language,
+                                title = language,
+                                subtitle = "${tracks.size} song${if (tracks.size == 1) "" else "s"}",
+                                onPlay = { onPlayAll(tracks, false) },
+                            )
+                        }
+                    }
+                    LibrarySubTab.GENRE -> {
+                        items(genres, key = { "genre_${it.key}" }) { (genre, tracks) ->
+                            GroupedCollectionRow(
+                                icon = Icons.Filled.GraphicEq,
+                                title = genre,
+                                subtitle = "${tracks.size} song${if (tracks.size == 1) "" else "s"}",
+                                onPlay = { onPlayAll(tracks, false) },
+                            )
+                        }
+                    }
                     LibrarySubTab.ALBUMS -> {
-                        items(albums, key = { it.key }) { (album, tracks) ->
+                        items(albums, key = { "album_${it.key}" }) { (album, tracks) ->
                             GroupedCollectionRow(
                                 icon = Icons.Filled.Album,
                                 title = album,
@@ -310,7 +357,7 @@ fun LibraryScreen(
                         }
                     }
                     LibrarySubTab.ARTISTS -> {
-                        items(artists, key = { it.key }) { (artist, tracks) ->
+                        items(artists, key = { "artist_${it.key}" }) { (artist, tracks) ->
                             GroupedCollectionRow(
                                 icon = Icons.Filled.Person,
                                 title = artist,
@@ -334,7 +381,7 @@ fun LibraryScreen(
                                         Text("No matching tracks", style = MaterialTheme.typography.titleMedium)
                                         Spacer(Modifier.height(6.dp))
                                         Text(
-                                            "Try clearing your search or choosing another category.",
+                                            "Try clearing your search or choosing another filter.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -358,9 +405,11 @@ fun LibraryScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Text(
-                                        text = "${uiState.filteredTracks.size} track${if (uiState.filteredTracks.size == 1) "" else "s"}",
+                                        text = "${uiState.filteredTracks.size} track${if (uiState.filteredTracks.size == 1) "" else "s"} • ${uiState.filter.sortOption.label}",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
                                     )
                                     OutlinedButton(
@@ -392,6 +441,7 @@ fun LibraryScreen(
                                     onPlayNext = { onEnqueueNext(track) },
                                     onAddToPlaylist = { onAddToPlaylist(track) },
                                     onChangeCategory = { onChangeCategory(track) },
+                                    onEditMetadata = { onEditMetadata(track) },
                                     onShowDetails = { onShowDetails(track) },
                                     onDelete = { onDeleteTrack(track) },
                                 )
@@ -406,7 +456,7 @@ fun LibraryScreen(
 
 @Composable
 private fun GroupedCollectionRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     title: String,
     subtitle: String,
     onPlay: () -> Unit,

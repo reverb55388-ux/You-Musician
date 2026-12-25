@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,11 +20,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
@@ -64,6 +66,7 @@ fun ChannelScreen(
     onSaveBackendConfig: (url: String, clientKey: String, onError: (String) -> Unit) -> Unit,
     onCheckStatus: () -> Unit,
     onSyncNow: () -> Unit,
+    onRetrySync: () -> Unit,
 ) {
     val context = LocalContext.current
     var backendUrlInput by remember(uiState.preferences.backendBaseUrl) {
@@ -73,6 +76,7 @@ fun ChannelScreen(
         mutableStateOf(uiState.preferences.backendClientKey)
     }
     var validationError by remember { mutableStateOf<String?>(null) }
+    val connectedInfo = (uiState.connectionStatus as? ConnectionStatus.Connected)?.info
 
     LazyColumn(
         contentPadding = PaddingValues(
@@ -90,13 +94,13 @@ fun ChannelScreen(
                 style = MaterialTheme.typography.headlineLarge,
             )
             Text(
-                text = "Secure Telegram Bot API proxy integration",
+                text = "Private archive synced via @YouMusician_bot",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
 
-        // Channel card
+        // Channel status & live metrics
         item {
             Card(
                 shape = RoundedCornerShape(22.dp),
@@ -120,7 +124,10 @@ fun ChannelScreen(
                         }
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Configured Channel", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = connectedInfo?.botUsername?.ifBlank { "@YouMusician_bot" } ?: "@YouMusician_bot",
+                                style = MaterialTheme.typography.titleMedium,
+                            )
                             Text(
                                 text = uiState.preferences.telegramChannelInviteUrl,
                                 style = MaterialTheme.typography.labelSmall,
@@ -130,6 +137,40 @@ fun ChannelScreen(
                     }
 
                     ConnectionStatusBanner(status = uiState.connectionStatus)
+
+                    // Sync metrics summary row
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        MetricTile(
+                            label = "Songs",
+                            value = (connectedInfo?.trackCount ?: uiState.tracks.size).toString(),
+                            modifier = Modifier.weight(1f),
+                        )
+                        MetricTile(
+                            label = "Duplicates",
+                            value = (connectedInfo?.duplicateCount ?: uiState.duplicateGroups.size).toString(),
+                            modifier = Modifier.weight(1f),
+                        )
+                        MetricTile(
+                            label = "Failed",
+                            value = (connectedInfo?.failedCount ?: 0).toString(),
+                            isAlert = (connectedInfo?.failedCount ?: 0) > 0,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+
+                    if (connectedInfo != null) {
+                        Text(
+                            text = buildString {
+                                append("Mode: ${connectedInfo.syncMode.uppercase()} • Status: ${connectedInfo.syncStatus.uppercase()}")
+                                connectedInfo.lastSyncedAt?.let { append(" • Last sync: $it") }
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
@@ -168,6 +209,81 @@ fun ChannelScreen(
                             Text("Telegram", maxLines = 1)
                         }
                     }
+
+                    if ((connectedInfo?.failedCount ?: 0) > 0 || uiState.connectionStatus is ConnectionStatus.Error) {
+                        OutlinedButton(
+                            onClick = onRetrySync,
+                            enabled = !uiState.isSyncing && uiState.preferences.backendBaseUrl.isNotBlank(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("channel_retry_btn"),
+                        ) {
+                            Icon(Icons.Filled.Replay, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Retry Failed Sync")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Failed uploads list (if reported by backend)
+        if (connectedInfo != null && connectedInfo.failedUploads.isNotEmpty()) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "Recent Failed Uploads",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                        connectedInfo.failedUploads.take(5).forEach { fail ->
+                            Text(
+                                text = "• ${fail.fileName}: ${fail.reason}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Admin setup requirement warning
+        item {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.Top,
+                    modifier = Modifier.padding(16.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.AdminPanelSettings,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Bot Administrator Required", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "The private invite link alone does not grant bot access. Add @YouMusician_bot as an Administrator inside your private Telegram channel so new uploads are delivered to your backend webhook.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }
@@ -191,7 +307,7 @@ fun ChannelScreen(
                         Text("Secure Backend Proxy", style = MaterialTheme.typography.titleMedium)
                     }
                     Text(
-                        text = "Enter the HTTPS URL of your deployed You Musician backend server (included in the /backend directory). The server holds TELEGRAM_BOT_TOKEN and TELEGRAM_CHANNEL_ID in environment variables.",
+                        text = "Enter your deployed HTTPS backend URL (/backend v2.0). Never enter your Telegram Bot Token here — keep TELEGRAM_BOT_TOKEN and TELEGRAM_WEBHOOK_SECRET strictly in server environment variables.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -215,8 +331,8 @@ fun ChannelScreen(
                     OutlinedTextField(
                         value = clientKeyInput,
                         onValueChange = { clientKeyInput = it },
-                        label = { Text("Optional Client API Key") },
-                        placeholder = { Text("Matches CLIENT_API_KEY on backend") },
+                        label = { Text("Client API Key (CLIENT_API_KEY)") },
+                        placeholder = { Text("Protects your private channel catalog") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier
@@ -246,6 +362,38 @@ fun ChannelScreen(
                             Spacer(Modifier.width(4.dp))
                             Text("Test")
                         }
+                    }
+                }
+            }
+        }
+
+        // Telegram & Free-Tier Hosting Limitations
+        item {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.Top,
+                    modifier = Modifier.padding(16.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.Info,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Telegram & Hosting Limits", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "• Standard Bot API streaming limit: 20 MB per audio file.\n" +
+                                "• Bots only receive new posts after being added; use the backend's /api/tracks/batch-import endpoint for older tracks.\n" +
+                                "• Free-tier hosts may sleep when idle, reset ephemeral disks without a volume, and enforce monthly bandwidth limits.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }
@@ -349,12 +497,46 @@ fun ChannelScreen(
 }
 
 @Composable
+private fun MetricTile(
+    label: String,
+    value: String,
+    isAlert: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (isAlert) {
+            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+        },
+        modifier = modifier,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = if (isAlert) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
 private fun ConnectionStatusBanner(status: ConnectionStatus) {
     val (icon, title, detail, color) = when (status) {
         ConnectionStatus.NotConfigured -> Quadruple(
             Icons.Filled.CloudOff,
             "Backend Not Configured",
-            "Save your HTTPS backend URL below to sync audio directly from Telegram.",
+            "Save your HTTPS backend URL and Client API Key below to sync from @YouMusician_bot.",
             MaterialTheme.colorScheme.onSurfaceVariant,
         )
         ConnectionStatus.Checking -> Quadruple(
@@ -366,7 +548,7 @@ private fun ConnectionStatusBanner(status: ConnectionStatus) {
         is ConnectionStatus.Connected -> Quadruple(
             Icons.Filled.CheckCircle,
             "Connected • ${status.info.channelTitle.ifBlank { "You Musician" }}",
-            "${status.info.trackCount} track(s) indexed on server.",
+            "${status.info.trackCount} song(s) indexed • ${status.info.fileSizeLimitMb} MB Bot API limit.",
             MaterialTheme.colorScheme.secondary,
         )
         is ConnectionStatus.Error -> Quadruple(

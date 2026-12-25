@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FolderOpen
@@ -49,6 +50,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -116,6 +118,7 @@ fun TrackRow(
     onChangeCategory: () -> Unit,
     onShowDetails: () -> Unit,
     onDelete: () -> Unit,
+    onEditMetadata: (() -> Unit)? = null,
     deleteLabel: String = "Remove from library",
     modifier: Modifier = Modifier,
 ) {
@@ -250,6 +253,16 @@ fun TrackRow(
                             onAddToPlaylist()
                         },
                     )
+                    if (onEditMetadata != null) {
+                        DropdownMenuItem(
+                            text = { Text("Edit metadata") },
+                            leadingIcon = { Icon(Icons.Filled.Edit, null) },
+                            onClick = {
+                                menuExpanded = false
+                                onEditMetadata()
+                            },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("Change category") },
                         leadingIcon = { Icon(Icons.Filled.Label, null) },
@@ -695,19 +708,139 @@ fun TrackDetailsDialog(
                 MetadataLine("Title", track.title)
                 MetadataLine("Artist", track.artist)
                 MetadataLine("Album", track.album)
+                MetadataLine("Country", track.country)
+                MetadataLine("Language", track.language)
+                MetadataLine("Genre", track.genre)
                 MetadataLine("Category", track.category)
                 MetadataLine("Source", track.sourceType)
+                if (track.originalFilename.isNotBlank()) {
+                    MetadataLine("File Name", track.originalFilename)
+                }
                 MetadataLine("Duration", FormatUtils.formatDuration(track.durationMs))
                 MetadataLine("Format", track.mimeType)
                 MetadataLine("File Size", FormatUtils.formatFileSize(track.fileSizeBytes))
                 if (track.bitrateKbps > 0) MetadataLine("Bitrate", "${track.bitrateKbps} kbps")
                 if (track.sampleRateHz > 0) MetadataLine("Sample Rate", "${track.sampleRateHz} Hz")
                 MetadataLine("Plays", track.playCount.toString())
+                if (track.uploadedAt > 0L) {
+                    MetadataLine("Uploaded", FormatUtils.formatTimestamp(track.uploadedAt))
+                }
                 MetadataLine("Added", FormatUtils.formatTimestamp(track.addedAt))
+                if (!track.telegramFileUniqueId.isNullOrBlank()) {
+                    MetadataLine("TG Unique", track.telegramFileUniqueId.take(18))
+                }
                 MetadataLine("SHA-256", track.contentHash.take(16) + "…")
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
+}
+
+@Composable
+fun EditMetadataDialog(
+    track: TrackEntity,
+    onSave: (
+        title: String,
+        artist: String,
+        album: String,
+        country: String,
+        language: String,
+        genre: String,
+    ) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var title by remember(track.id) { mutableStateOf(track.title) }
+    var artist by remember(track.id) { mutableStateOf(track.artist) }
+    var album by remember(track.id) { mutableStateOf(track.album) }
+    var country by remember(track.id) { mutableStateOf(track.country) }
+    var language by remember(track.id) { mutableStateOf(track.language) }
+    var genre by remember(track.id) { mutableStateOf(track.genre) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit Track Metadata") },
+        text = {
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.height(340.dp),
+            ) {
+                item {
+                    Text(
+                        text = "Blank fields are saved as Unknown.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                item {
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = { Text("Song Title") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("edit_meta_title"),
+                    )
+                }
+                item {
+                    OutlinedTextField(
+                        value = artist,
+                        onValueChange = { artist = it },
+                        label = { Text("Artist") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("edit_meta_artist"),
+                    )
+                }
+                item {
+                    OutlinedTextField(
+                        value = album,
+                        onValueChange = { album = it },
+                        label = { Text("Album") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("edit_meta_album"),
+                    )
+                }
+                item {
+                    OutlinedTextField(
+                        value = country,
+                        onValueChange = { country = it },
+                        label = { Text("Country") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("edit_meta_country"),
+                    )
+                }
+                item {
+                    OutlinedTextField(
+                        value = language,
+                        onValueChange = { language = it },
+                        label = { Text("Language") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("edit_meta_language"),
+                    )
+                }
+                item {
+                    OutlinedTextField(
+                        value = genre,
+                        onValueChange = { genre = it },
+                        label = { Text("Genre / Category") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("edit_meta_genre"),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onSave(title, artist, album, country, language, genre)
+                    onDismiss()
+                },
+                modifier = Modifier.testTag("edit_meta_save_btn"),
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
     )
 }
 

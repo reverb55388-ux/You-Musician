@@ -29,6 +29,9 @@ interface YouMusicianDao {
     @Query("SELECT * FROM tracks WHERE contentHash = :hash LIMIT 1")
     suspend fun findByContentHash(hash: String): TrackEntity?
 
+    @Query("SELECT * FROM tracks WHERE telegramFileUniqueId = :fileUniqueId LIMIT 1")
+    suspend fun findByTelegramFileUniqueId(fileUniqueId: String): TrackEntity?
+
     @Query("SELECT * FROM tracks WHERE telegramFileId = :fileId LIMIT 1")
     suspend fun findByTelegramFileId(fileId: String): TrackEntity?
 
@@ -46,6 +49,32 @@ interface YouMusicianDao {
 
     @Query("UPDATE tracks SET category = :category WHERE id = :trackId")
     suspend fun updateCategory(trackId: Long, category: String)
+
+    @Query(
+        """
+        UPDATE tracks
+        SET title = :title,
+            artist = :artist,
+            album = :album,
+            country = :country,
+            language = :language,
+            genre = :genre,
+            category = :category,
+            metadataFingerprint = :metadataFingerprint
+        WHERE id = :trackId
+        """,
+    )
+    suspend fun updateTrackMetadata(
+        trackId: Long,
+        title: String,
+        artist: String,
+        album: String,
+        country: String,
+        language: String,
+        genre: String,
+        category: String,
+        metadataFingerprint: String,
+    )
 
     @Query("UPDATE tracks SET playCount = playCount + 1, lastPlayedAt = :playedAt WHERE id = :trackId")
     suspend fun recordPlay(trackId: Long, playedAt: Long)

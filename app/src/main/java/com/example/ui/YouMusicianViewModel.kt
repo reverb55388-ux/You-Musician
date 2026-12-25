@@ -43,7 +43,7 @@ sealed class ConnectionStatus {
 data class LibraryFilterState(
     val query: String = "",
     val selectedCategory: String = MusicCategories.ALL,
-    val sortOption: SortOption = SortOption.RECENT,
+    val sortOption: SortOption = SortOption.RECENT_UPLOADED,
 )
 
 data class MainUiState(
@@ -96,6 +96,7 @@ class YouMusicianViewModel(application: Application) : AndroidViewModel(applicat
     private val _lastImportReport = MutableStateFlow<ImportReport?>(null)
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     private val _isNowPlayingOpen = MutableStateFlow(false)
+    private var lastAutoSyncAtMs: Long = 0L
 
     private val baseDataFlow = combine(
         repository.allTracks,
@@ -222,10 +223,30 @@ class YouMusicianViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun autoRefreshOnResume() {
+        val now = System.currentTimeMillis()
+        if (now - lastAutoSyncAtMs < 60_000L || _isSyncing.value) return
+        viewModelScope.launch {
+            val prefs = preferencesRepository.getSnapshot()
+            if (prefs.backendBaseUrl.isBlank()) return@launch
+            lastAutoSyncAtMs = now
+            _isSyncing.value = true
+            repository.syncFromTelegramBackend(silent = true)
+                .onSuccess { report ->
+                    if (report.importedCount > 0) {
+                        _snackbarMessage.value = "Auto-synced ${report.importedCount} new song(s) from Telegram."
+                    }
+                    checkBackendConnection()
+                }
+            _isSyncing.value = false
+        }
+    }
+
     fun syncTelegramChannel() {
         viewModelScope.launch {
             _isSyncing.value = true
-            repository.syncFromTelegramBackend()
+            lastAutoSyncAtMs = System.currentTimeMillis()
+            repository.syncFromTelegramBackend(retryFailed = false, silent = false)
                 .onSuccess { report ->
                     _lastImportReport.value = report
                     checkBackendConnection()
@@ -235,6 +256,25 @@ class YouMusicianViewModel(application: Application) : AndroidViewModel(applicat
                         err.message ?: "Sync failed.",
                     )
                     _snackbarMessage.value = err.message ?: "Telegram sync failed."
+                }
+            _isSyncing.value = false
+        }
+    }
+
+    fun retryTelegramSync() {
+        viewModelScope.launch {
+            _isSyncing.value = true
+            lastAutoSyncAtMs = System.currentTimeMillis()
+            repository.syncFromTelegramBackend(retryFailed = true, silent = false)
+                .onSuccess { report ->
+                    _lastImportReport.value = report
+                    checkBackendConnection()
+                }
+                .onFailure { err ->
+                    _connectionStatus.value = ConnectionStatus.Error(
+                        err.message ?: "Retry failed.",
+                    )
+                    _snackbarMessage.value = err.message ?: "Retry failed."
                 }
             _isSyncing.value = false
         }
@@ -289,6 +329,33 @@ class YouMusicianViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             repository.updateCategory(trackId, category)
             _snackbarMessage.value = "Moved to $category."
+        }
+    }
+
+    fun editTrackMetadata(
+        track: TrackEntity,
+        title: String,
+        artist: String,
+        album: String,
+        country: String,
+        language: String,
+        genre: String,
+    ) {
+        viewModelScope.launch {
+            val synced = repository.editTrackMetadata(
+                track = track,
+                title = title,
+                artist = artist,
+                album = album,
+                country = country,
+                language = language,
+                genre = genre,
+            )
+            _snackbarMessage.value = if (synced) {
+                "Metadata updated."
+            } else {
+                "Saved locally. Backend sync pending."
+            }
         }
     }
 
@@ -376,7 +443,12 @@ class YouMusicianViewModel(application: Application) : AndroidViewModel(applicat
         val byCategory = when (filter.selectedCategory) {
             MusicCategories.ALL -> tracks
             MusicCategories.FAVORITES -> tracks.filter { it.isFavorite }
-            else -> tracks.filter { it.category.equals(filter.selectedCategory, ignoreCase = true) }
+            else -> tracks.filter {
+                it.category.equals(filter.selectedCategory, ignoreCase = true) ||
+                    it.language.equals(filter.selectedCategory, ignoreCase = true) ||
+                    it.genre.equals(filter.selectedCategory, ignoreCase = true) ||
+                    it.country.equals(filter.selectedCategory, ignoreCase = true)
+            }
         }
         val q = filter.query.trim().lowercase()
         val byQuery = if (q.isEmpty()) {
@@ -386,13 +458,22 @@ class YouMusicianViewModel(application: Application) : AndroidViewModel(applicat
                 it.title.lowercase().contains(q) ||
                     it.artist.lowercase().contains(q) ||
                     it.album.lowercase().contains(q) ||
-                    it.category.lowercase().contains(q)
+                    it.category.lowercase().contains(q) ||
+                    it.country.lowercase().contains(q) ||
+                    it.language.lowercase().contains(q) ||
+                    it.genre.lowercase().contains(q) ||
+                    it.originalFilename.lowercase().contains(q)
             }
         }
         return when (filter.sortOption) {
-            SortOption.RECENT -> byQuery.sortedByDescending { it.addedAt }
+            SortOption.RECENT_UPLOADED -> byQuery.sortedByDescending { if (it.uploadedAt > 0L) it.uploadedAt else it.addedAt }
+            SortOption.RECENTLY_PLAYED -> byQuery.sortedByDescending { it.lastPlayedAt ?: 0L }
             SortOption.TITLE -> byQuery.sortedBy { it.title.lowercase() }
             SortOption.ARTIST -> byQuery.sortedBy { it.artist.lowercase() }
+            SortOption.ALBUM -> byQuery.sortedBy { it.album.lowercase() }
+            SortOption.COUNTRY -> byQuery.sortedBy { it.country.lowercase() }
+            SortOption.LANGUAGE -> byQuery.sortedBy { it.language.lowercase() }
+            SortOption.GENRE -> byQuery.sortedBy { it.genre.lowercase() }
             SortOption.MOST_PLAYED -> byQuery.sortedByDescending { it.playCount }
             SortOption.DURATION -> byQuery.sortedByDescending { it.durationMs }
         }

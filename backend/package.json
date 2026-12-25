@@ -1,11 +1,12 @@
 {
   "name": "you-musician-telegram-backend",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "Secure backend proxy keeping Telegram Bot API tokens strictly off the Android client",
+  "description": "Secure Telegram webhook and polling backend proxy keeping Bot API credentials strictly off the Android client",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test"
   },
   "engines": {
     "node": ">=18.0.0"

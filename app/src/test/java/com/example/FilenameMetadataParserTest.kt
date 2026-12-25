@@ -15,9 +15,9 @@ class FilenameMetadataParserTest {
     }
 
     @Test
-    fun `falls back gracefully when artist separator is absent`() {
+    fun `marks missing artist as Unknown instead of inventing metadata`() {
         val parsed = FilenameMetadataParser.parse("lofi_midnight_study.flac")
-        assertEquals("Unknown Artist", parsed.artist)
+        assertEquals("Unknown", parsed.artist)
         assertEquals("lofi midnight study", parsed.title)
         assertEquals("Lo-Fi", parsed.suggestedCategory)
     }
@@ -26,5 +26,11 @@ class FilenameMetadataParserTest {
     fun `prefers matching preset genre over fallback text`() {
         val category = FilenameMetadataParser.inferCategory("Jazz", "random track title")
         assertEquals("Jazz", category)
+    }
+
+    @Test
+    fun `returns Unknown when category cannot be identified`() {
+        val category = FilenameMetadataParser.inferCategory(null, "track_001_final")
+        assertEquals("Unknown", category)
     }
 }

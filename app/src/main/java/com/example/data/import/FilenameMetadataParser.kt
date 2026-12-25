@@ -9,7 +9,8 @@ data class ParsedFilenameMetadata(
 )
 
 /**
- * Parses human-readable artist/title metadata and suggests a category when ID3 tags are absent.
+ * Parses human-readable artist/title metadata from filenames when ID3 tags are absent.
+ * Marks unidentifiable values as "Unknown" rather than inventing metadata.
  */
 object FilenameMetadataParser {
 
@@ -28,11 +29,11 @@ object FilenameMetadataParser {
 
         val (artist, title) = if (dashSeparator.containsMatchIn(stripped)) {
             val parts = stripped.split(dashSeparator, limit = 2)
-            val parsedArtist = parts[0].trim().ifBlank { "Unknown Artist" }
-            val parsedTitle = parts[1].trim().ifBlank { stripped }
+            val parsedArtist = parts[0].trim().ifBlank { MusicCategories.UNKNOWN }
+            val parsedTitle = parts[1].trim().ifBlank { stripped.ifBlank { MusicCategories.UNKNOWN } }
             parsedArtist to parsedTitle
         } else {
-            "Unknown Artist" to stripped.ifBlank { "Untitled Track" }
+            MusicCategories.UNKNOWN to stripped.ifBlank { MusicCategories.UNKNOWN }
         }
 
         val category = inferCategory(rawGenre, "$title $artist")
@@ -44,30 +45,31 @@ object FilenameMetadataParser {
     }
 
     fun inferCategory(rawGenre: String?, fallbackText: String = ""): String {
-        val combined = "${rawGenre.orEmpty()} $fallbackText".lowercase()
         val directGenre = rawGenre?.trim()
         if (!directGenre.isNullOrBlank()) {
             MusicCategories.PRESETS.firstOrNull { it.equals(directGenre, ignoreCase = true) }?.let {
                 return it
             }
+            if (directGenre.length <= 24) {
+                return directGenre.replaceFirstChar { it.uppercase() }
+            }
         }
+        val combined = fallbackText.lowercase()
         return when {
             listOf("bangla", "bengali", "rabindra", "nazrul", "bhatiali").any { it in combined } -> "Bangla"
-            listOf("hindi", "bollywood", "arijit", "atif", "desi").any { it in combined } -> "Hindi"
-            listOf("english", "billboard").any { it in combined } -> "English"
+            listOf("hindi", "bollywood").any { it in combined } -> "Hindi"
+            listOf("english").any { it in combined } -> "English"
             listOf("worship", "gospel", "praise", "hymn", "psalm").any { it in combined } -> "Worship"
-            listOf("acoustic", "unplugged", "guitar", "piano solo").any { it in combined } -> "Acoustic"
-            listOf("instrumental", "backing track", "karaoke", "beat", "type beat").any { it in combined } -> "Instrumental"
-            listOf("lo-fi", "lofi", "chillhop", "study").any { it in combined } -> "Lo-Fi"
-            listOf("hip hop", "hip-hop", "rap", "trap").any { it in combined } -> "Hip-Hop"
-            listOf("classical", "symphony", "sonata", "orchestra", "bach", "mozart").any { it in combined } -> "Classical"
+            listOf("acoustic", "unplugged").any { it in combined } -> "Acoustic"
+            listOf("instrumental", "backing track", "karaoke").any { it in combined } -> "Instrumental"
+            listOf("lo-fi", "lofi", "chillhop").any { it in combined } -> "Lo-Fi"
+            listOf("hip hop", "hip-hop", "rap").any { it in combined } -> "Hip-Hop"
+            listOf("classical", "symphony", "sonata", "orchestra").any { it in combined } -> "Classical"
             listOf("jazz", "bossa", "swing", "blues").any { it in combined } -> "Jazz"
-            listOf("rock", "metal", "indie", "punk", "alt").any { it in combined } -> "Rock"
-            listOf("live", "concert", "session", "rehearsal").any { it in combined } -> "Live Session"
-            listOf("podcast", "episode", "sermon", "talk", "interview").any { it in combined } -> "Podcast"
-            listOf("pop", "dance", "edm", "synth").any { it in combined } -> "Pop"
-            !directGenre.isNullOrBlank() && directGenre.length <= 24 -> directGenre.replaceFirstChar { it.uppercase() }
-            else -> "Uncategorized"
+            listOf("rock", "metal", "indie", "punk").any { it in combined } -> "Rock"
+            listOf("live session", "concert").any { it in combined } -> "Live Session"
+            listOf("podcast", "episode", "sermon", "interview").any { it in combined } -> "Podcast"
+            else -> MusicCategories.UNKNOWN
         }
     }
 }

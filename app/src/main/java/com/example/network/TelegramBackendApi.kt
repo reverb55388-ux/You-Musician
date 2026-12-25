@@ -1,7 +1,10 @@
 package com.example.network
 
+import retrofit2.http.Body
 import retrofit2.http.GET
+import retrofit2.http.PATCH
 import retrofit2.http.POST
+import retrofit2.http.Path
 import retrofit2.http.Query
 
 /**
@@ -19,11 +22,23 @@ interface TelegramBackendApi {
     @GET("api/tracks")
     suspend fun getTracks(
         @Query("category") category: String? = null,
+        @Query("country") country: String? = null,
+        @Query("language") language: String? = null,
+        @Query("genre") genre: String? = null,
         @Query("search") search: String? = null,
-        @Query("limit") limit: Int = 100,
+        @Query("limit") limit: Int = 200,
         @Query("offset") offset: Int = 0,
     ): TracksResponseDto
 
     @POST("api/sync")
     suspend fun triggerSync(): SyncResponseDto
+
+    @POST("api/sync/retry")
+    suspend fun retrySync(): SyncResponseDto
+
+    @PATCH("api/tracks/{songId}")
+    suspend fun updateTrackMetadata(
+        @Path("songId") songId: String,
+        @Body body: UpdateTrackMetadataRequestDto,
+    ): UpdateTrackResponseDto
 }

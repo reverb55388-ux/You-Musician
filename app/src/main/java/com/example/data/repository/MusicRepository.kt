@@ -4,10 +4,10 @@ import android.net.Uri
 import com.example.data.import.AudioMetadataExtractor
 import com.example.data.import.DuplicateCheckResult
 import com.example.data.import.DuplicateDetector
-import com.example.data.import.FilenameMetadataParser
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.YouMusicianDao
 import com.example.data.model.ImportReport
+import com.example.data.model.MusicCategories
 import com.example.data.model.PlaylistEntity
 import com.example.data.model.PlaylistTrackCrossRef
 import com.example.data.model.PlaylistWithTracks
@@ -17,6 +17,7 @@ import com.example.data.model.TrackSource
 import com.example.network.ChannelStatusDto
 import com.example.network.SecurityValidator
 import com.example.network.TelegramBackendClient
+import com.example.network.UpdateTrackMetadataRequestDto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -40,7 +41,67 @@ class MusicRepository(
     }
 
     suspend fun updateCategory(trackId: Long, category: String) {
-        dao.updateCategory(trackId, category.trim().ifBlank { "Uncategorized" })
+        dao.updateCategory(trackId, category.trim().ifBlank { MusicCategories.UNKNOWN })
+    }
+
+    /**
+     * Updates track metadata locally right away (never loses user edits) and performs a
+     * best-effort PATCH to the backend catalog when connected.
+     */
+    suspend fun editTrackMetadata(
+        track: TrackEntity,
+        title: String,
+        artist: String,
+        album: String,
+        country: String,
+        language: String,
+        genre: String,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val safeTitle = title.trim().ifBlank { MusicCategories.UNKNOWN }
+        val safeArtist = artist.trim().ifBlank { MusicCategories.UNKNOWN }
+        val safeAlbum = album.trim().ifBlank { MusicCategories.UNKNOWN }
+        val safeCountry = country.trim().ifBlank { MusicCategories.UNKNOWN }
+        val safeLanguage = language.trim().ifBlank { MusicCategories.UNKNOWN }
+        val safeGenre = genre.trim().ifBlank { MusicCategories.UNKNOWN }
+        val safeCategory = when {
+            safeGenre != MusicCategories.UNKNOWN -> safeGenre
+            safeLanguage != MusicCategories.UNKNOWN -> safeLanguage
+            else -> MusicCategories.UNKNOWN
+        }
+        val fp = DuplicateDetector.computeMetadataFingerprint(safeTitle, safeArtist, track.durationMs)
+
+        dao.updateTrackMetadata(
+            trackId = track.id,
+            title = safeTitle,
+            artist = safeArtist,
+            album = safeAlbum,
+            country = safeCountry,
+            language = safeLanguage,
+            genre = safeGenre,
+            category = safeCategory,
+            metadataFingerprint = fp,
+        )
+
+        val prefs = preferencesRepository.getSnapshot()
+        val remoteId = track.songId.ifBlank { track.telegramFileId.orEmpty() }
+        if (prefs.backendBaseUrl.isBlank() || remoteId.isBlank() || track.sourceType != TrackSource.TELEGRAM.name) {
+            return@withContext true
+        }
+        runCatching {
+            val api = TelegramBackendClient.create(prefs.backendBaseUrl, prefs.backendClientKey)
+            api.updateTrackMetadata(
+                songId = remoteId,
+                body = UpdateTrackMetadataRequestDto(
+                    title = safeTitle,
+                    artist = safeArtist,
+                    album = safeAlbum,
+                    country = safeCountry,
+                    language = safeLanguage,
+                    genre = safeGenre,
+                    category = safeCategory,
+                ),
+            ).ok
+        }.getOrDefault(false)
     }
 
     suspend fun recordPlay(trackId: Long) {
@@ -95,6 +156,7 @@ class MusicRepository(
         candidate: TrackEntity,
         skipDuplicates: Boolean = true,
     ): DuplicateCheckResult {
+        val existingUnique = candidate.telegramFileUniqueId?.let { dao.findByTelegramFileUniqueId(it) }
         val existingHash = dao.findByContentHash(candidate.contentHash)
         val existingTg = candidate.telegramFileId?.let { dao.findByTelegramFileId(it) }
         val existingMeta = dao.findByMetadataFingerprint(candidate.metadataFingerprint)
@@ -105,6 +167,8 @@ class MusicRepository(
             existingByHash = existingHash,
             existingByTelegramId = existingTg,
             existingByMetadata = existingMeta,
+            telegramFileUniqueId = candidate.telegramFileUniqueId,
+            existingByTelegramUniqueId = existingUnique,
         )
         if (result is DuplicateCheckResult.Unique || !skipDuplicates) {
             dao.insertTrack(candidate)
@@ -144,9 +208,9 @@ class MusicRepository(
                         }
                     }
                 }
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 failed++
-                failedNames.add(uri.lastPathSegment ?: "Unknown file")
+                failedNames.add(uri.lastPathSegment ?: MusicCategories.UNKNOWN)
             }
         }
 
@@ -190,7 +254,10 @@ class MusicRepository(
         }
     }
 
-    suspend fun syncFromTelegramBackend(): Result<ImportReport> = withContext(Dispatchers.IO) {
+    suspend fun syncFromTelegramBackend(
+        retryFailed: Boolean = false,
+        silent: Boolean = false,
+    ): Result<ImportReport> = withContext(Dispatchers.IO) {
         val prefs = preferencesRepository.getSnapshot()
         if (prefs.backendBaseUrl.isBlank()) {
             return@withContext Result.failure(
@@ -199,7 +266,9 @@ class MusicRepository(
         }
         runCatching {
             val api = TelegramBackendClient.create(prefs.backendBaseUrl, prefs.backendClientKey)
-            runCatching { api.triggerSync() } // Best-effort trigger for polling backends
+            runCatching {
+                if (retryFailed) api.retrySync() else api.triggerSync()
+            }
             val response = api.getTracks(limit = 200)
 
             var imported = 0
@@ -210,6 +279,11 @@ class MusicRepository(
             val failedNames = mutableListOf<String>()
 
             for (dto in response.tracks) {
+                if (!dto.downloadable) {
+                    failed++
+                    failedNames.add("${dto.title} (${dto.warning ?: "Exceeds 20 MB Telegram limit"})")
+                    continue
+                }
                 val safeStream = SecurityValidator.sanitizeStreamUrl(prefs.backendBaseUrl, dto.streamUrl)
                 if (safeStream == null) {
                     failed++
@@ -217,31 +291,58 @@ class MusicRepository(
                     continue
                 }
                 val durationMs = dto.durationSec.coerceAtLeast(0L) * 1000L
-                val category = FilenameMetadataParser.inferCategory(dto.category, "${dto.title} ${dto.artist}")
+                val safeTitle = dto.title.trim().ifBlank { MusicCategories.UNKNOWN }
+                val safeArtist = dto.artist.trim().ifBlank { MusicCategories.UNKNOWN }
+                val safeAlbum = dto.album.trim().ifBlank { MusicCategories.UNKNOWN }
+                val safeCountry = dto.country.trim().ifBlank { MusicCategories.UNKNOWN }
+                val safeLanguage = dto.language.trim().ifBlank { MusicCategories.UNKNOWN }
+                val safeGenre = dto.genre.trim().ifBlank { MusicCategories.UNKNOWN }
+                val safeCategory = dto.category.trim().takeIf { it.isNotBlank() && it != MusicCategories.UNKNOWN }
+                    ?: safeGenre.takeIf { it != MusicCategories.UNKNOWN }
+                    ?: safeLanguage.takeIf { it != MusicCategories.UNKNOWN }
+                    ?: MusicCategories.UNKNOWN
+
+                val fileUniqueId = dto.fileUniqueId?.trim()?.takeIf { it.isNotBlank() }
                 val contentHash = dto.contentHash?.takeIf { it.isNotBlank() }
-                    ?: DuplicateDetector.sha256Hex("tg:${dto.fileId}")
+                    ?: DuplicateDetector.sha256Hex("tg:${fileUniqueId ?: dto.fileId}")
                 val metadataFp = DuplicateDetector.computeMetadataFingerprint(
-                    dto.title,
-                    dto.artist,
+                    safeTitle,
+                    safeArtist,
                     durationMs,
                 )
-                val safeArt = dto.artworkUrl?.takeIf { SecurityValidator.isSafeExternalHttpsUrl(it) }
+                val rawArt = dto.coverUrl ?: dto.artworkUrl
+                val safeArt = rawArt?.let { art ->
+                    SecurityValidator.sanitizeStreamUrl(prefs.backendBaseUrl, art)
+                        ?: art.takeIf { SecurityValidator.isSafeExternalHttpsUrl(it) }
+                }
+                val uploadedAt = when {
+                    dto.uploadedAt > 0L -> dto.uploadedAt
+                    dto.postedAt > 0L -> dto.postedAt
+                    else -> System.currentTimeMillis()
+                }
 
                 val entity = TrackEntity(
-                    title = dto.title.trim().ifBlank { "Untitled Track" },
-                    artist = dto.artist.trim().ifBlank { "Unknown Artist" },
-                    album = dto.album.trim().ifBlank { "You Musician Channel" },
-                    category = category,
+                    songId = dto.songId.trim(),
+                    title = safeTitle,
+                    artist = safeArtist,
+                    album = safeAlbum,
+                    category = safeCategory,
+                    country = safeCountry,
+                    language = safeLanguage,
+                    genre = safeGenre,
+                    originalFilename = dto.originalFilename.trim(),
                     durationMs = durationMs,
                     uri = safeStream,
                     sourceType = TrackSource.TELEGRAM.name,
                     telegramFileId = dto.fileId,
+                    telegramFileUniqueId = fileUniqueId,
                     telegramMessageId = dto.messageId,
                     contentHash = contentHash,
                     metadataFingerprint = metadataFp,
                     fileSizeBytes = dto.fileSizeBytes,
-                    mimeType = dto.mimeType.ifBlank { "audio/mpeg" },
+                    mimeType = dto.mimeType.trim().ifBlank { MusicCategories.UNKNOWN },
                     artworkUri = safeArt,
+                    uploadedAt = uploadedAt,
                 )
 
                 when (insertTrackWithDuplicateCheck(entity, skipDuplicates = prefs.skipDuplicatesOnImport)) {
@@ -258,16 +359,18 @@ class MusicRepository(
                 }
             }
 
-            dao.insertSyncLog(
-                SyncLogEntity(
-                    source = "TELEGRAM_SYNC",
-                    importedCount = imported,
-                    skippedDuplicates = exactDupes + metaDupes,
-                    failedCount = failed,
-                    status = if (failed == 0) "SUCCESS" else "PARTIAL",
-                    message = "Synced $imported new track(s) from channel, skipped ${exactDupes + metaDupes} duplicate(s).",
-                ),
-            )
+            if (!silent || imported > 0 || failed > 0) {
+                dao.insertSyncLog(
+                    SyncLogEntity(
+                        source = "TELEGRAM_SYNC",
+                        importedCount = imported,
+                        skippedDuplicates = exactDupes + metaDupes,
+                        failedCount = failed,
+                        status = if (failed == 0) "SUCCESS" else "PARTIAL",
+                        message = "Synced $imported new track(s) from channel, skipped ${exactDupes + metaDupes} duplicate(s).",
+                    ),
+                )
+            }
 
             ImportReport(
                 importedCount = imported,
@@ -279,16 +382,18 @@ class MusicRepository(
                 sourceLabel = "You Musician Telegram Channel",
             )
         }.onFailure { err ->
-            dao.insertSyncLog(
-                SyncLogEntity(
-                    source = "TELEGRAM_SYNC",
-                    importedCount = 0,
-                    skippedDuplicates = 0,
-                    failedCount = 0,
-                    status = "ERROR",
-                    message = err.message ?: "Unable to reach Telegram backend.",
-                ),
-            )
+            if (!silent) {
+                dao.insertSyncLog(
+                    SyncLogEntity(
+                        source = "TELEGRAM_SYNC",
+                        importedCount = 0,
+                        skippedDuplicates = 0,
+                        failedCount = 0,
+                        status = "ERROR",
+                        message = err.message ?: "Unable to reach Telegram backend.",
+                    ),
+                )
+            }
         }
     }
 }

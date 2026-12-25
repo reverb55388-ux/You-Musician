@@ -85,6 +85,7 @@ fun HomeScreen(
     onEnqueueNext: (TrackEntity) -> Unit,
     onAddToPlaylist: (TrackEntity) -> Unit,
     onChangeCategory: (TrackEntity) -> Unit,
+    onEditMetadata: (TrackEntity) -> Unit,
     onShowDetails: (TrackEntity) -> Unit,
     onDeleteTrack: (TrackEntity) -> Unit,
 ) {
@@ -353,6 +354,7 @@ fun HomeScreen(
                     onPlayNext = { onEnqueueNext(track) },
                     onAddToPlaylist = { onAddToPlaylist(track) },
                     onChangeCategory = { onChangeCategory(track) },
+                    onEditMetadata = { onEditMetadata(track) },
                     onShowDetails = { onShowDetails(track) },
                     onDelete = { onDeleteTrack(track) },
                 )

@@ -59,7 +59,12 @@ import com.example.R
 import com.example.data.model.TrackEntity
 import com.example.ui.components.AddToPlaylistDialog
 import com.example.ui.components.CategoryPickerDialog
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.ui.components.DuplicateReviewDialog
+import com.example.ui.components.EditMetadataDialog
 import com.example.ui.components.ImportReportDialog
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.components.TrackDetailsDialog
@@ -93,7 +98,19 @@ fun YouMusicianRoot(
     var showDuplicateDialog by remember { mutableStateOf(false) }
     var trackForPlaylist by remember { mutableStateOf<TrackEntity?>(null) }
     var trackForCategory by remember { mutableStateOf<TrackEntity?>(null) }
+    var trackForEdit by remember { mutableStateOf<TrackEntity?>(null) }
     var trackForDetails by remember { mutableStateOf<TrackEntity?>(null) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.autoRefreshOnResume()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -261,6 +278,7 @@ fun YouMusicianRoot(
                                     onEnqueueNext = viewModel::enqueueNext,
                                     onAddToPlaylist = { trackForPlaylist = it },
                                     onChangeCategory = { trackForCategory = it },
+                                    onEditMetadata = { trackForEdit = it },
                                     onShowDetails = { trackForDetails = it },
                                     onDeleteTrack = viewModel::removeTrack,
                                 )
@@ -281,6 +299,7 @@ fun YouMusicianRoot(
                                     onEnqueueNext = viewModel::enqueueNext,
                                     onAddToPlaylist = { trackForPlaylist = it },
                                     onChangeCategory = { trackForCategory = it },
+                                    onEditMetadata = { trackForEdit = it },
                                     onShowDetails = { trackForDetails = it },
                                     onDeleteTrack = viewModel::removeTrack,
                                 )
@@ -299,6 +318,7 @@ fun YouMusicianRoot(
                                     onEnqueueNext = viewModel::enqueueNext,
                                     onAddToPlaylistDialog = { trackForPlaylist = it },
                                     onChangeCategory = { trackForCategory = it },
+                                    onEditMetadata = { trackForEdit = it },
                                     onShowDetails = { trackForDetails = it },
                                     onDeleteTrackFromLibrary = viewModel::removeTrack,
                                 )
@@ -309,6 +329,7 @@ fun YouMusicianRoot(
                                     onSaveBackendConfig = viewModel::saveBackendConfig,
                                     onCheckStatus = viewModel::checkBackendConnection,
                                     onSyncNow = viewModel::syncTelegramChannel,
+                                    onRetrySync = viewModel::retryTelegramSync,
                                 )
                             }
                         }
@@ -388,6 +409,24 @@ fun YouMusicianRoot(
             currentCategory = track.category,
             onSelect = { cat -> viewModel.updateTrackCategory(track.id, cat) },
             onDismiss = { trackForCategory = null },
+        )
+    }
+
+    trackForEdit?.let { track ->
+        EditMetadataDialog(
+            track = track,
+            onSave = { title, artist, album, country, language, genre ->
+                viewModel.editTrackMetadata(
+                    track = track,
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    country = country,
+                    language = language,
+                    genre = genre,
+                )
+            },
+            onDismiss = { trackForEdit = null },
         )
     }
 

@@ -73,7 +73,12 @@ object DuplicateDetector {
         existingByHash: TrackEntity?,
         existingByTelegramId: TrackEntity?,
         existingByMetadata: TrackEntity?,
+        telegramFileUniqueId: String? = null,
+        existingByTelegramUniqueId: TrackEntity? = null,
     ): DuplicateCheckResult {
+        if (!telegramFileUniqueId.isNullOrBlank() && existingByTelegramUniqueId != null) {
+            return DuplicateCheckResult.TelegramFileDuplicate(existingByTelegramUniqueId)
+        }
         if (!telegramFileId.isNullOrBlank() && existingByTelegramId != null) {
             return DuplicateCheckResult.TelegramFileDuplicate(existingByTelegramId)
         }

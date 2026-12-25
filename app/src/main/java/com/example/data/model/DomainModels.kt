@@ -12,9 +12,14 @@ enum class TrackSource(val label: String) {
 }
 
 enum class SortOption(val label: String) {
-    RECENT("Recently Added"),
-    TITLE("Title A–Z"),
+    RECENT_UPLOADED("Recently Uploaded"),
+    RECENTLY_PLAYED("Recently Played"),
+    TITLE("Song Title A–Z"),
     ARTIST("Artist A–Z"),
+    ALBUM("Album A–Z"),
+    COUNTRY("Country A–Z"),
+    LANGUAGE("Language A–Z"),
+    GENRE("Genre A–Z"),
     MOST_PLAYED("Most Played"),
     DURATION("Duration"),
 }
@@ -49,11 +54,12 @@ object MusicCategories {
         "Jazz",
         "Live Session",
         "Podcast",
-        "Uncategorized",
+        "Unknown",
     )
 
     const val ALL = "All"
     const val FAVORITES = "Favorites"
+    const val UNKNOWN = "Unknown"
 }
 
 data class CategorySummary(

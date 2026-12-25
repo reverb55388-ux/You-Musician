@@ -1,41 +1,70 @@
 "use strict";
 
 const express = require("express");
-const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const { Readable } = require("stream");
-
-const app = express();
-app.disable("x-powered-by");
-app.use(express.json({ limit: "256kb" }));
+const {
+  TELEGRAM_MAX_DOWNLOAD_BYTES,
+  TELEGRAM_ALLOWED_FILE_ID,
+  UNKNOWN,
+  timingSafeEquals,
+  cleanText,
+  extractAudioFromPost,
+  findDuplicateTrack,
+  normalizeBatchItem,
+  applyMetadataPatch,
+} = require("./lib/catalog");
 
 const PORT = Number(process.env.PORT || 8080);
 const BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
+const BOT_USERNAME = (process.env.BOT_USERNAME || "@YouMusician_bot").trim();
 const CHANNEL_ID = (process.env.TELEGRAM_CHANNEL_ID || "").trim();
 const CHANNEL_INVITE_URL = (
   process.env.TELEGRAM_CHANNEL_INVITE_URL || "https://t.me/+Y_GvDWD52Fg1MDk1"
 ).trim();
+const WEBHOOK_SECRET = (process.env.TELEGRAM_WEBHOOK_SECRET || "").trim();
 const CLIENT_API_KEY = (process.env.CLIENT_API_KEY || "").trim();
+const ALLOW_UNAUTHENTICATED_READ =
+  String(process.env.ALLOW_UNAUTHENTICATED_READ || "false").toLowerCase() === "true";
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, "data"));
 const INDEX_FILE = path.join(DATA_DIR, "tracks-index.json");
 
 const TELEGRAM_API_HOST = "api.telegram.org";
-const TELEGRAM_ALLOWED_FILE_ID = /^[A-Za-z0-9_-]{8,200}$/;
+const MAX_PROCESSED_UPDATES = 2000;
+const MAX_FAILED_UPLOADS = 100;
 
-let state = {
-  lastUpdateId: 0,
-  lastSyncedAt: null,
-  channelTitle: "You Musician",
-  tracks: [],
-};
+function createInitialState() {
+  return {
+    lastUpdateId: 0,
+    lastSyncedAt: null,
+    syncMode: WEBHOOK_SECRET ? "webhook" : "polling",
+    syncStatus: "idle",
+    channelTitle: "You Musician",
+    duplicateCount: 0,
+    processedUpdateIds: [],
+    failedUploads: [],
+    tracks: [],
+  };
+}
+
+let state = createInitialState();
 
 function loadState() {
   try {
     if (fs.existsSync(INDEX_FILE)) {
       const parsed = JSON.parse(fs.readFileSync(INDEX_FILE, "utf8"));
       if (parsed && Array.isArray(parsed.tracks)) {
-        state = { ...state, ...parsed };
+        state = {
+          ...createInitialState(),
+          ...parsed,
+          processedUpdateIds: Array.isArray(parsed.processedUpdateIds)
+            ? parsed.processedUpdateIds.slice(-MAX_PROCESSED_UPDATES)
+            : [],
+          failedUploads: Array.isArray(parsed.failedUploads)
+            ? parsed.failedUploads.slice(0, MAX_FAILED_UPLOADS)
+            : [],
+        };
       }
     }
   } catch (err) {
@@ -50,41 +79,39 @@ function saveState() {
   fs.renameSync(tempPath, INDEX_FILE);
 }
 
-loadState();
-
-// Simple in-memory rate limiter per IP
-const hits = new Map();
-app.use((req, res, next) => {
-  const now = Date.now();
-  const key = req.ip || "unknown";
-  const record = hits.get(key) || { count: 0, resetAt: now + 60_000 };
-  if (now > record.resetAt) {
-    record.count = 0;
-    record.resetAt = now + 60_000;
+function recordFailedUpload(entry) {
+  const safeEntry = {
+    id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    messageId: Number(entry.messageId || 0),
+    reason: cleanText(entry.reason || "Unknown error", 240),
+    fileName: cleanText(entry.fileName || UNKNOWN, 160),
+    timestamp: new Date().toISOString(),
+  };
+  state.failedUploads.unshift(safeEntry);
+  if (state.failedUploads.length > MAX_FAILED_UPLOADS) {
+    state.failedUploads.length = MAX_FAILED_UPLOADS;
   }
-  record.count += 1;
-  hits.set(key, record);
-  if (record.count > 120) {
-    return res.status(429).json({ ok: false, error: "Too many requests" });
-  }
-  next();
-});
-
-function requireClientKey(req, res, next) {
-  if (!CLIENT_API_KEY) return next();
-  const provided = String(req.header("X-Client-Key") || "");
-  const expectedBuf = Buffer.from(CLIENT_API_KEY);
-  const providedBuf = Buffer.from(provided);
-  if (
-    expectedBuf.length !== providedBuf.length ||
-    !crypto.timingSafeEqual(expectedBuf, providedBuf)
-  ) {
-    return res.status(401).json({ ok: false, error: "Unauthorized" });
-  }
-  next();
 }
 
-async function telegramApi(method, params = {}) {
+function markUpdateProcessed(updateId) {
+  const numId = Number(updateId || 0);
+  if (numId <= 0) return false;
+  if (state.processedUpdateIds.includes(numId)) return true;
+  state.processedUpdateIds.push(numId);
+  if (state.processedUpdateIds.length > MAX_PROCESSED_UPDATES) {
+    state.processedUpdateIds.splice(0, state.processedUpdateIds.length - MAX_PROCESSED_UPDATES);
+  }
+  if (numId > state.lastUpdateId) {
+    state.lastUpdateId = numId;
+  }
+  return false;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function telegramApi(method, params = {}, maxRetries = 3) {
   if (!BOT_TOKEN) {
     throw new Error("TELEGRAM_BOT_TOKEN is not configured on the server.");
   }
@@ -94,213 +121,503 @@ async function telegramApi(method, params = {}) {
       url.searchParams.set(k, String(v));
     }
   }
-  const resp = await fetch(url.toString(), { method: "GET" });
-  if (!resp.ok) {
-    throw new Error(`Telegram API HTTP ${resp.status}`);
+
+  let lastErr;
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    try {
+      const resp = await fetch(url.toString(), { method: "GET" });
+      if (resp.status === 429 || resp.status >= 500) {
+        const retryAfter = Number(resp.headers.get("retry-after") || 0);
+        const delayMs = retryAfter > 0 ? Math.min(retryAfter * 1000, 10_000) : attempt * 750;
+        lastErr = new Error(`Telegram API HTTP ${resp.status}`);
+        if (attempt < maxRetries) {
+          await sleep(delayMs);
+          continue;
+        }
+        throw lastErr;
+      }
+      const json = await resp.json().catch(() => null);
+      if (!resp.ok || !json || !json.ok) {
+        const desc = json && json.description ? json.description : `Telegram API HTTP ${resp.status}`;
+        const err = new Error(desc);
+        err.statusCode = resp.status;
+        throw err;
+      }
+      return json.result;
+    } catch (err) {
+      lastErr = err;
+      if (err.statusCode && err.statusCode >= 400 && err.statusCode < 500 && err.statusCode !== 429) {
+        throw err;
+      }
+      if (attempt < maxRetries) {
+        await sleep(attempt * 750);
+      }
+    }
   }
-  const json = await resp.json();
-  if (!json.ok) {
-    throw new Error(json.description || "Telegram API returned error");
+  throw lastErr || new Error("Telegram API request failed");
+}
+
+function processIncomingUpdate(update) {
+  if (!update || typeof update !== "object") {
+    return { status: "ignored", reason: "empty_update" };
   }
-  return json.result;
+  if (update.update_id && markUpdateProcessed(update.update_id)) {
+    return { status: "duplicate_update" };
+  }
+
+  const post = update.channel_post || update.edited_channel_post;
+  if (!post || !post.chat) {
+    return { status: "ignored", reason: "not_channel_post" };
+  }
+  if (CHANNEL_ID && String(post.chat.id) !== CHANNEL_ID) {
+    return { status: "ignored", reason: "channel_mismatch" };
+  }
+  if (post.chat.title) {
+    state.channelTitle = cleanText(post.chat.title, 120);
+  }
+
+  const extracted = extractAudioFromPost(post);
+  if (!extracted) {
+    return { status: "ignored", reason: "non_audio_post" };
+  }
+  if (extracted.error) {
+    recordFailedUpload({
+      messageId: extracted.messageId,
+      reason: extracted.error,
+      fileName: post.document?.file_name || post.audio?.file_name || UNKNOWN,
+    });
+    return { status: "failed", reason: extracted.error };
+  }
+
+  const candidate = extracted.track;
+  const dup = findDuplicateTrack(state.tracks, candidate);
+  if (dup) {
+    if (update.edited_channel_post && dup.track.fileUniqueId === candidate.fileUniqueId) {
+      // Allow edited captions/metadata to refresh existing track without creating a duplicate
+      Object.assign(dup.track, {
+        ...dup.track,
+        fileId: candidate.fileId,
+        coverUrl: candidate.coverUrl || dup.track.coverUrl,
+        artworkUrl: candidate.artworkUrl || dup.track.artworkUrl,
+        updatedAt: new Date().toISOString(),
+      });
+      return { status: "updated", songId: dup.track.songId };
+    }
+    state.duplicateCount += 1;
+    return { status: "duplicate_track", reason: dup.reason, songId: dup.track.songId };
+  }
+
+  if (!candidate.downloadable && candidate.warning) {
+    recordFailedUpload({
+      messageId: candidate.messageId,
+      reason: candidate.warning,
+      fileName: candidate.originalFilename,
+    });
+  }
+
+  state.tracks.unshift(candidate);
+  return { status: "added", songId: candidate.songId, warning: candidate.warning };
 }
 
-function inferCategoryFromCaption(caption = "", title = "") {
-  const text = `${caption} ${title}`.toLowerCase();
-  const tagMatch = caption.match(/#([a-z0-9_-]{2,20})/i);
-  if (tagMatch) return tagMatch[1].replace(/[_-]/g, " ");
-  if (/worship|gospel|praise|hymn/.test(text)) return "Worship";
-  if (/acoustic|unplugged|guitar|piano/.test(text)) return "Acoustic";
-  if (/instrumental|backing|beat/.test(text)) return "Instrumental";
-  if (/lo-?fi|chillhop/.test(text)) return "Lo-Fi";
-  if (/live|concert|session/.test(text)) return "Live Session";
-  if (/podcast|sermon|talk/.test(text)) return "Podcast";
-  return "";
-}
-
-function extractAudioFromPost(post) {
-  if (!post) return null;
-  const audio = post.audio || (post.document && String(post.document.mime_type || "").startsWith("audio/") ? post.document : null);
-  if (!audio || !audio.file_id) return null;
-
-  const caption = String(post.caption || "");
-  const fallbackName = String(audio.file_name || "Untitled Track").replace(/\.(mp3|m4a|wav|flac|ogg|aac)$/i, "");
-  const title = String(audio.title || fallbackName).trim();
-  const artist = String(audio.performer || "Unknown Artist").trim();
-  const contentHash = crypto
-    .createHash("sha256")
-    .update(`tg:${audio.file_unique_id || audio.file_id}`)
-    .digest("hex");
-
-  return {
-    fileId: String(audio.file_id),
-    fileUniqueId: String(audio.file_unique_id || audio.file_id),
-    messageId: Number(post.message_id || 0),
-    title,
-    artist,
-    album: state.channelTitle || "You Musician Channel",
-    category: inferCategoryFromCaption(caption, title),
-    durationSec: Number(audio.duration || 0),
-    fileSizeBytes: Number(audio.file_size || 0),
-    mimeType: String(audio.mime_type || "audio/mpeg"),
-    contentHash,
-    postedAt: Number(post.date || 0) * 1000,
-    streamUrl: `/api/tracks/${encodeURIComponent(String(audio.file_id))}/stream`,
-  };
-}
-
-async function syncChannelPosts() {
+async function syncChannelPostsByPolling() {
   if (!BOT_TOKEN || !CHANNEL_ID) {
-    return { ok: false, indexedCount: 0, message: "Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHANNEL_ID." };
+    state.syncStatus = "unconfigured";
+    return {
+      ok: false,
+      indexedCount: 0,
+      duplicateCount: 0,
+      failedCount: 0,
+      message: "Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHANNEL_ID on backend.",
+    };
   }
 
-  // Try fetching channel title once
+  state.syncStatus = "syncing";
   try {
-    const chat = await telegramApi("getChat", { chat_id: CHANNEL_ID });
-    if (chat && chat.title) state.channelTitle = chat.title;
+    const chat = await telegramApi("getChat", { chat_id: CHANNEL_ID }, 2);
+    if (chat && chat.title) state.channelTitle = cleanText(chat.title, 120);
   } catch (err) {
     console.warn("Could not fetch chat metadata:", err.message);
   }
 
-  const updates = await telegramApi("getUpdates", {
-    offset: state.lastUpdateId > 0 ? state.lastUpdateId + 1 : undefined,
-    limit: 100,
-    allowed_updates: JSON.stringify(["channel_post", "edited_channel_post"]),
-  });
-
-  const existingByUnique = new Set(state.tracks.map((t) => t.fileUniqueId || t.fileId));
-  let added = 0;
-
-  for (const update of updates) {
-    if (update.update_id > state.lastUpdateId) {
-      state.lastUpdateId = update.update_id;
+  let updates;
+  try {
+    updates = await telegramApi("getUpdates", {
+      offset: state.lastUpdateId > 0 ? state.lastUpdateId + 1 : undefined,
+      limit: 100,
+      allowed_updates: JSON.stringify(["channel_post", "edited_channel_post"]),
+    });
+  } catch (err) {
+    state.syncStatus = "error";
+    const msg = String(err.message || "");
+    if (msg.includes("409") || msg.toLowerCase().includes("webhook")) {
+      state.syncMode = "webhook";
+      state.syncStatus = "healthy";
+      state.lastSyncedAt = state.lastSyncedAt || new Date().toISOString();
+      saveState();
+      return {
+        ok: true,
+        indexedCount: 0,
+        duplicateCount: 0,
+        failedCount: 0,
+        syncMode: "webhook",
+        message: "Webhook mode is active — new channel uploads arrive automatically without polling.",
+      };
     }
-    const post = update.channel_post || update.edited_channel_post;
-    if (!post || !post.chat) continue;
-    if (String(post.chat.id) !== CHANNEL_ID) continue;
-
-    const extracted = extractAudioFromPost(post);
-    if (!extracted) continue;
-    if (!existingByUnique.has(extracted.fileUniqueId)) {
-      state.tracks.unshift(extracted);
-      existingByUnique.add(extracted.fileUniqueId);
-      added += 1;
-    }
+    throw err;
   }
 
+  let added = 0;
+  let dupes = 0;
+  let failed = 0;
+  for (const update of updates) {
+    const outcome = processIncomingUpdate(update);
+    if (outcome.status === "added") added += 1;
+    else if (outcome.status === "duplicate_track") dupes += 1;
+    else if (outcome.status === "failed") failed += 1;
+  }
+
+  state.syncMode = "polling";
+  state.syncStatus = failed > 0 ? "warning" : "healthy";
   state.lastSyncedAt = new Date().toISOString();
   saveState();
 
   return {
     ok: true,
     indexedCount: added,
-    message: `Indexed ${added} new audio post(s). Total: ${state.tracks.length}.`,
+    duplicateCount: dupes,
+    failedCount: failed,
+    syncMode: "polling",
+    message: `Indexed ${added} new track(s), skipped ${dupes} duplicate(s). Total: ${state.tracks.length}.`,
   };
 }
 
-app.get("/api/health", (_req, res) => {
-  res.json({
-    ok: true,
-    service: "you-musician-telegram-backend",
-    channelConfigured: Boolean(BOT_TOKEN && CHANNEL_ID),
-    version: "1.0.0",
+function createApp(options = {}) {
+  const opts = {
+    botToken: BOT_TOKEN,
+    channelId: CHANNEL_ID,
+    webhookSecret: WEBHOOK_SECRET,
+    clientApiKey: CLIENT_API_KEY,
+    allowUnauthenticatedRead: ALLOW_UNAUTHENTICATED_READ,
+    ...options,
+  };
+
+  const app = express();
+  app.disable("x-powered-by");
+  app.use(express.json({ limit: "1mb" }));
+
+  // Bounded in-memory rate limiter per IP
+  const hits = new Map();
+  app.use((req, res, next) => {
+    const now = Date.now();
+    const key = req.ip || "unknown";
+    if (hits.size > 5000) {
+      for (const [k, v] of hits.entries()) {
+        if (now > v.resetAt) hits.delete(k);
+      }
+    }
+    const record = hits.get(key) || { count: 0, resetAt: now + 60_000 };
+    if (now > record.resetAt) {
+      record.count = 0;
+      record.resetAt = now + 60_000;
+    }
+    record.count += 1;
+    hits.set(key, record);
+    if (record.count > 120) {
+      return res.status(429).json({ ok: false, error: "Too many requests" });
+    }
+    next();
   });
-});
 
-app.get("/api/channel/status", requireClientKey, (_req, res) => {
-  res.json({
-    connected: Boolean(BOT_TOKEN && CHANNEL_ID),
-    channelTitle: state.channelTitle,
-    channelInviteUrl: CHANNEL_INVITE_URL,
-    trackCount: state.tracks.length,
-    lastSyncedAt: state.lastSyncedAt,
+  function requireClientKey(req, res, next) {
+    if (!opts.clientApiKey) {
+      if (opts.allowUnauthenticatedRead) return next();
+      return res.status(503).json({
+        ok: false,
+        error: "Server CLIENT_API_KEY is not configured. Set CLIENT_API_KEY to protect your private channel catalog.",
+      });
+    }
+    const provided = String(req.header("X-Client-Key") || "");
+    if (!timingSafeEquals(opts.clientApiKey, provided)) {
+      return res.status(401).json({ ok: false, error: "Unauthorized" });
+    }
+    next();
+  }
+
+  function requireWebhookSecret(req, res, next) {
+    if (!opts.webhookSecret) {
+      return res.status(503).json({
+        ok: false,
+        error: "TELEGRAM_WEBHOOK_SECRET is not configured on the server.",
+      });
+    }
+    const provided = String(req.header("X-Telegram-Bot-Api-Secret-Token") || "");
+    if (!timingSafeEquals(opts.webhookSecret, provided)) {
+      return res.status(401).json({ ok: false, error: "Invalid webhook secret token" });
+    }
+    next();
+  }
+
+  async function proxyTelegramFile(fileId, req, res, isAudio) {
+    if (!TELEGRAM_ALLOWED_FILE_ID.test(fileId)) {
+      return res.status(400).json({ ok: false, error: "Invalid file ID" });
+    }
+    if (!opts.botToken) {
+      return res.status(503).json({ ok: false, error: "Backend bot token not configured" });
+    }
+
+    try {
+      const fileInfo = await telegramApi("getFile", { file_id: fileId });
+      if (!fileInfo || !fileInfo.file_path) {
+        return res.status(404).json({ ok: false, error: "File not available from Telegram" });
+      }
+      if (fileInfo.file_size && fileInfo.file_size > TELEGRAM_MAX_DOWNLOAD_BYTES) {
+        return res.status(413).json({
+          ok: false,
+          code: "TELEGRAM_FILE_TOO_LARGE",
+          error: "File exceeds Telegram Bot API 20 MB download limit. Compress or split the audio, or self-host a Local Bot API Server.",
+        });
+      }
+
+      const safePath = String(fileInfo.file_path).replace(/^\/+/, "");
+      if (!safePath || safePath.includes("..") || safePath.includes("\\") || safePath.includes("://")) {
+        return res.status(400).json({ ok: false, error: "Invalid upstream file path" });
+      }
+      const downloadUrl = `https://${TELEGRAM_API_HOST}/file/bot${opts.botToken}/${safePath}`;
+
+      const upstreamHeaders = {};
+      if (isAudio && req.headers.range) {
+        upstreamHeaders.Range = String(req.headers.range);
+      }
+
+      const upstream = await fetch(downloadUrl, { headers: upstreamHeaders });
+      if (!upstream.ok && upstream.status !== 206) {
+        return res.status(upstream.status).end();
+      }
+
+      res.status(upstream.status);
+      for (const h of ["content-type", "content-length", "content-range", "accept-ranges"]) {
+        const val = upstream.headers.get(h);
+        if (val) res.setHeader(h, val);
+      }
+      if (isAudio && !res.getHeader("accept-ranges")) {
+        res.setHeader("Accept-Ranges", "bytes");
+      }
+      if (!isAudio) {
+        res.setHeader("Cache-Control", "private, max-age=86400");
+      }
+
+      Readable.fromWeb(upstream.body).pipe(res);
+    } catch (err) {
+      const msg = String(err.message || "");
+      if (msg.toLowerCase().includes("file is too big")) {
+        return res.status(413).json({
+          ok: false,
+          code: "TELEGRAM_FILE_TOO_LARGE",
+          error: "File exceeds Telegram Bot API 20 MB download limit.",
+        });
+      }
+      console.error("Telegram file proxy error:", msg);
+      if (!res.headersSent) {
+        res.status(502).json({ ok: false, error: "Unable to stream media from Telegram" });
+      }
+    }
+  }
+
+  app.get("/api/health", (_req, res) => {
+    res.json({
+      ok: true,
+      service: "you-musician-telegram-backend",
+      version: "2.0.0",
+      channelConfigured: Boolean(opts.botToken && opts.channelId),
+      webhookConfigured: Boolean(opts.webhookSecret),
+      authEnforced: Boolean(opts.clientApiKey),
+    });
   });
-});
 
-app.get("/api/tracks", requireClientKey, (req, res) => {
-  const category = String(req.query.category || "").trim().toLowerCase();
-  const search = String(req.query.search || "").trim().toLowerCase();
-  const limit = Math.min(Math.max(Number(req.query.limit || 100), 1), 200);
-  const offset = Math.max(Number(req.query.offset || 0), 0);
-
-  let items = state.tracks;
-  if (category) {
-    items = items.filter((t) => String(t.category || "").toLowerCase() === category);
-  }
-  if (search) {
-    items = items.filter(
-      (t) =>
-        String(t.title || "").toLowerCase().includes(search) ||
-        String(t.artist || "").toLowerCase().includes(search) ||
-        String(t.category || "").toLowerCase().includes(search)
-    );
-  }
-
-  res.json({
-    tracks: items.slice(offset, offset + limit),
-    total: items.length,
+  app.post("/api/telegram/webhook", requireWebhookSecret, (req, res) => {
+    try {
+      const outcome = processIncomingUpdate(req.body);
+      state.syncMode = "webhook";
+      state.lastSyncedAt = new Date().toISOString();
+      state.syncStatus = outcome.status === "failed" ? "warning" : "healthy";
+      saveState();
+      res.json({ ok: true, ...outcome });
+    } catch (err) {
+      console.error("Webhook processing error:", err.message);
+      state.syncStatus = "error";
+      res.status(500).json({ ok: false, error: "Failed to process update" });
+    }
   });
-});
 
-app.post("/api/sync", requireClientKey, async (_req, res) => {
-  try {
-    const result = await syncChannelPosts();
-    res.json(result);
-  } catch (err) {
-    console.error("Sync failed:", err.message);
-    res.status(502).json({ ok: false, indexedCount: 0, message: err.message });
-  }
-});
-
-// Byte-range audio streaming proxy so the bot token never leaves the server
-app.get("/api/tracks/:fileId/stream", requireClientKey, async (req, res) => {
-  const fileId = String(req.params.fileId || "");
-  if (!TELEGRAM_ALLOWED_FILE_ID.test(fileId)) {
-    return res.status(400).json({ ok: false, error: "Invalid file ID" });
-  }
-  if (!BOT_TOKEN) {
-    return res.status(503).json({ ok: false, error: "Backend bot token not configured" });
-  }
-
-  try {
-    const fileInfo = await telegramApi("getFile", { file_id: fileId });
-    if (!fileInfo || !fileInfo.file_path) {
-      return res.status(404).json({ ok: false, error: "File not available" });
+  app.get("/api/channel/status", requireClientKey, (_req, res) => {
+    const warnings = [];
+    if (!opts.botToken || !opts.channelId) {
+      warnings.push("Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHANNEL_ID on the backend server.");
     }
-    const safePath = String(fileInfo.file_path).replace(/^\/+/, "");
-    if (safePath.includes("..")) {
-      return res.status(400).json({ ok: false, error: "Invalid file path" });
+    if (!opts.webhookSecret) {
+      warnings.push("Set TELEGRAM_WEBHOOK_SECRET to enable real-time automatic channel sync via webhook.");
     }
-    const downloadUrl = `https://${TELEGRAM_API_HOST}/file/bot${BOT_TOKEN}/${safePath}`;
+    warnings.push("Bot API standard downloads are limited to 20 MB per audio file.");
+    warnings.push("Ensure @YouMusician_bot is added as Administrator to the private channel (invite link alone does not grant access).");
 
-    const upstreamHeaders = {};
-    if (req.headers.range) {
-      upstreamHeaders.Range = String(req.headers.range);
+    res.json({
+      connected: Boolean(opts.botToken && opts.channelId),
+      botUsername: BOT_USERNAME,
+      channelTitle: state.channelTitle,
+      channelInviteUrl: CHANNEL_INVITE_URL,
+      syncMode: state.syncMode,
+      syncStatus: state.syncStatus,
+      trackCount: state.tracks.length,
+      duplicateCount: state.duplicateCount,
+      failedCount: state.failedUploads.length,
+      failedUploads: state.failedUploads.slice(0, 10),
+      lastSyncedAt: state.lastSyncedAt,
+      fileSizeLimitMb: 20,
+      warnings,
+    });
+  });
+
+  app.get("/api/tracks", requireClientKey, (req, res) => {
+    const category = String(req.query.category || "").trim().toLowerCase();
+    const country = String(req.query.country || "").trim().toLowerCase();
+    const language = String(req.query.language || "").trim().toLowerCase();
+    const genre = String(req.query.genre || "").trim().toLowerCase();
+    const search = String(req.query.search || "").trim().toLowerCase();
+    const limit = Math.min(Math.max(Number(req.query.limit || 200), 1), 200);
+    const offset = Math.max(Number(req.query.offset || 0), 0);
+
+    let items = state.tracks;
+    if (category) items = items.filter((t) => String(t.category || "").toLowerCase() === category);
+    if (country) items = items.filter((t) => String(t.country || "").toLowerCase() === country);
+    if (language) items = items.filter((t) => String(t.language || "").toLowerCase() === language);
+    if (genre) items = items.filter((t) => String(t.genre || "").toLowerCase() === genre);
+    if (search) {
+      items = items.filter(
+        (t) =>
+          String(t.title || "").toLowerCase().includes(search) ||
+          String(t.artist || "").toLowerCase().includes(search) ||
+          String(t.album || "").toLowerCase().includes(search) ||
+          String(t.country || "").toLowerCase().includes(search) ||
+          String(t.language || "").toLowerCase().includes(search) ||
+          String(t.genre || "").toLowerCase().includes(search)
+      );
     }
 
-    const upstream = await fetch(downloadUrl, { headers: upstreamHeaders });
-    if (!upstream.ok && upstream.status !== 206) {
-      return res.status(upstream.status).end();
+    res.json({
+      tracks: items.slice(offset, offset + limit),
+      total: items.length,
+      lastSyncedAt: state.lastSyncedAt,
+      duplicateCount: state.duplicateCount,
+      failedCount: state.failedUploads.length,
+    });
+  });
+
+  // Supported batch import workflow for historical songs (authorized exported JSON — no scraping)
+  app.post("/api/tracks/batch-import", requireClientKey, (req, res) => {
+    const rawItems = Array.isArray(req.body?.items) ? req.body.items : null;
+    if (!rawItems) {
+      return res.status(400).json({ ok: false, error: "Expected JSON body { items: [...] }" });
+    }
+    if (rawItems.length > 500) {
+      return res.status(400).json({ ok: false, error: "Maximum 500 items per batch import request." });
     }
 
-    res.status(upstream.status);
-    for (const h of ["content-type", "content-length", "content-range", "accept-ranges"]) {
-      const val = upstream.headers.get(h);
-      if (val) res.setHeader(h, val);
-    }
-    if (!res.getHeader("accept-ranges")) {
-      res.setHeader("Accept-Ranges", "bytes");
+    let added = 0;
+    let duplicates = 0;
+    let failed = 0;
+    const errors = [];
+
+    for (const item of rawItems) {
+      const normalized = normalizeBatchItem(item);
+      if (normalized.error) {
+        failed += 1;
+        errors.push(normalized.error);
+        recordFailedUpload({ messageId: item?.message_id || 0, reason: normalized.error, fileName: item?.file_name || UNKNOWN });
+        continue;
+      }
+      const dup = findDuplicateTrack(state.tracks, normalized.track);
+      if (dup) {
+        duplicates += 1;
+        state.duplicateCount += 1;
+        continue;
+      }
+      state.tracks.unshift(normalized.track);
+      added += 1;
     }
 
-    Readable.fromWeb(upstream.body).pipe(res);
-  } catch (err) {
-    console.error("Stream proxy error:", err.message);
-    if (!res.headersSent) {
-      res.status(502).json({ ok: false, error: "Unable to stream audio" });
-    }
-  }
-});
+    state.lastSyncedAt = new Date().toISOString();
+    state.syncStatus = failed > 0 ? "warning" : "healthy";
+    saveState();
 
-app.listen(PORT, () => {
-  console.log(`You Musician secure Telegram proxy listening on port ${PORT}`);
-});
+    res.json({
+      ok: true,
+      indexedCount: added,
+      duplicateCount: duplicates,
+      failedCount: failed,
+      errors: errors.slice(0, 20),
+      total: state.tracks.length,
+    });
+  });
+
+  // Manual metadata correction endpoint
+  app.patch("/api/tracks/:songId", requireClientKey, (req, res) => {
+    const songId = cleanText(req.params.songId, 64);
+    const idx = state.tracks.findIndex((t) => t.songId === songId || t.fileId === songId);
+    if (idx < 0) {
+      return res.status(404).json({ ok: false, error: "Track not found" });
+    }
+    state.tracks[idx] = applyMetadataPatch(state.tracks[idx], req.body || {});
+    saveState();
+    res.json({ ok: true, track: state.tracks[idx] });
+  });
+
+  app.post("/api/sync", requireClientKey, async (_req, res) => {
+    try {
+      const result = await syncChannelPostsByPolling();
+      res.json(result);
+    } catch (err) {
+      console.error("Sync failed:", err.message);
+      state.syncStatus = "error";
+      res.status(502).json({ ok: false, indexedCount: 0, message: err.message });
+    }
+  });
+
+  app.post("/api/sync/retry", requireClientKey, async (_req, res) => {
+    try {
+      state.failedUploads = [];
+      saveState();
+      const result = await syncChannelPostsByPolling();
+      res.json(result);
+    } catch (err) {
+      state.syncStatus = "error";
+      res.status(502).json({ ok: false, indexedCount: 0, message: err.message });
+    }
+  });
+
+  app.get("/api/tracks/:fileId/stream", requireClientKey, (req, res) => {
+    return proxyTelegramFile(String(req.params.fileId || ""), req, res, true);
+  });
+
+  app.get("/api/tracks/:fileId/cover", requireClientKey, (req, res) => {
+    return proxyTelegramFile(String(req.params.fileId || ""), req, res, false);
+  });
+
+  return app;
+}
+
+if (require.main === module) {
+  loadState();
+  const app = createApp();
+  app.listen(PORT, () => {
+    console.log(`You Musician secure Telegram proxy v2.0 listening on port ${PORT}`);
+  });
+}
+
+module.exports = {
+  createApp,
+  getState: () => state,
+  resetState: () => {
+    state = createInitialState();
+  },
+  processIncomingUpdate,
+};

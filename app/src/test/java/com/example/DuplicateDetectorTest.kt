@@ -54,8 +54,20 @@ class DuplicateDetectorTest {
     }
 
     @Test
-    fun `evaluate prioritizes telegram file id then content hash then metadata`() {
+    fun `evaluate prioritizes telegram file unique id then file id then content hash then metadata`() {
         val existing = sampleTrack()
+        assertTrue(
+            DuplicateDetector.evaluate(
+                contentHash = "h",
+                metadataFingerprint = "m",
+                telegramFileId = null,
+                existingByHash = null,
+                existingByTelegramId = null,
+                existingByMetadata = null,
+                telegramFileUniqueId = "AgAD_unique_1",
+                existingByTelegramUniqueId = existing,
+            ) is DuplicateCheckResult.TelegramFileDuplicate,
+        )
         assertTrue(
             DuplicateDetector.evaluate("h", "m", "tg_1", null, existing, null)
                 is DuplicateCheckResult.TelegramFileDuplicate,
