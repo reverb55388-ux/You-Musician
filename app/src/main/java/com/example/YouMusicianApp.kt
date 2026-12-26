@@ -12,7 +12,9 @@ import com.example.data.local.PreferencesRepository
 import com.example.data.local.YouMusicianDatabase
 import com.example.data.repository.MusicRepository
 import com.example.network.DualSourceAuthInterceptor
+import com.example.network.apple.AppleMusicTokenHolder
 import com.example.network.drive.GoogleDriveAuthManager
+import com.example.network.spotify.SpotifyAuthManager
 import com.example.plugins.DeviceProfile
 import com.example.plugins.DeviceProfileProvider
 import com.example.plugins.PluginManager
@@ -32,6 +34,8 @@ class AppContainer(application: Application) {
     val metadataExtractor: AudioMetadataExtractor = AudioMetadataExtractor(application)
     val deviceProfile: DeviceProfile = DeviceProfileProvider.inspect(application)
     val driveAuthManager: GoogleDriveAuthManager = GoogleDriveAuthManager(application)
+    val appleMusicTokenHolder: AppleMusicTokenHolder = AppleMusicTokenHolder()
+    val spotifyAuthManager: SpotifyAuthManager = SpotifyAuthManager()
     val pluginManager: PluginManager = PluginManager(
         dao = database.youMusicianDao(),
         deviceProfile = deviceProfile,
@@ -41,6 +45,8 @@ class AppContainer(application: Application) {
         metadataExtractor = metadataExtractor,
         preferencesRepository = preferencesRepository,
         driveAuthManager = driveAuthManager,
+        appleMusicTokenHolder = appleMusicTokenHolder,
+        spotifyAuthManager = spotifyAuthManager,
     )
     val backendHostRef = AtomicReference("")
     val clientKeyRef = AtomicReference("")

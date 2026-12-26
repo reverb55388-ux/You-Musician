@@ -12,6 +12,7 @@ import com.example.data.model.PlaylistTrackCrossRef
 import com.example.data.model.PlaylistWithTracks
 import com.example.data.model.PluginErrorLogEntity
 import com.example.data.model.SyncLogEntity
+import com.example.data.model.TelegramChannelEntity
 import com.example.data.model.TrackEntity
 import kotlinx.coroutines.flow.Flow
 
@@ -39,6 +40,9 @@ interface YouMusicianDao {
 
     @Query("SELECT * FROM tracks WHERE driveFileId = :driveFileId LIMIT 1")
     suspend fun findByDriveFileId(driveFileId: String): TrackEntity?
+
+    @Query("SELECT * FROM tracks WHERE sourceType = :sourceType AND externalTrackId = :externalTrackId LIMIT 1")
+    suspend fun findByExternalTrackId(sourceType: String, externalTrackId: String): TrackEntity?
 
     @Query("SELECT * FROM tracks WHERE metadataFingerprint = :fingerprint LIMIT 1")
     suspend fun findByMetadataFingerprint(fingerprint: String): TrackEntity?
@@ -150,4 +154,17 @@ interface YouMusicianDao {
 
     @Query("DELETE FROM plugin_error_logs")
     suspend fun clearPluginErrorLogs()
+
+    // Multi-channel Telegram sources
+    @Query("SELECT * FROM telegram_channels ORDER BY createdAt ASC")
+    fun observeTelegramChannels(): Flow<List<TelegramChannelEntity>>
+
+    @Query("SELECT * FROM telegram_channels WHERE channelUrl = :url LIMIT 1")
+    suspend fun findTelegramChannelByUrl(url: String): TelegramChannelEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTelegramChannel(channel: TelegramChannelEntity): Long
+
+    @Query("DELETE FROM telegram_channels WHERE id = :channelId")
+    suspend fun deleteTelegramChannel(channelId: Long)
 }

@@ -19,6 +19,7 @@ import com.example.data.model.PlaylistWithTracks
 import com.example.data.model.PluginErrorLogEntity
 import com.example.data.model.SortOption
 import com.example.data.model.SyncLogEntity
+import com.example.data.model.TelegramChannelEntity
 import com.example.data.model.ThemeMode
 import com.example.data.model.TrackEntity
 import com.example.data.model.TrackSource
@@ -26,10 +27,14 @@ import com.example.network.ChannelConnectionEvaluator
 import com.example.network.ChannelStatusDto
 import com.example.network.SecurityValidator
 import com.example.network.UrlValidationResult
+import com.example.network.apple.AppleMusicApiException
 import com.example.network.drive.DriveApiException
 import com.example.network.drive.DriveAuthOutcome
 import com.example.network.drive.DriveFolderItem
 import com.example.network.drive.DriveVerificationInfo
+import com.example.network.spotify.SpotifyApiException
+import com.example.network.spotify.SpotifyTokenOutcome
+import com.example.network.youtube.YouTubeApiException
 import com.example.player.PlaybackController
 import com.example.player.PlaybackUiState
 import com.example.plugins.DeviceProfile
@@ -76,6 +81,20 @@ data class GoogleDriveUiState(
     val currentFolder: DriveBreadcrumb
         get() = breadcrumbs.lastOrNull() ?: DriveBreadcrumb("root", "My Drive")
 }
+
+sealed class ExternalServiceStatus {
+    data object NotConfigured : ExternalServiceStatus()
+    data object Checking : ExternalServiceStatus()
+    data class Connected(val label: String, val detail: String = "") : ExternalServiceStatus()
+    data class SessionExpired(val reason: String) : ExternalServiceStatus()
+    data class Error(val message: String) : ExternalServiceStatus()
+}
+
+data class ExternalServiceUiState(
+    val status: ExternalServiceStatus = ExternalServiceStatus.NotConfigured,
+    val isBusy: Boolean = false,
+    val lastError: String? = null,
+)
 
 data class LibraryFilterState(
     val query: String = "",
@@ -124,6 +143,18 @@ data class MainUiState(
     val googleDriveMusicItems: List<TrackEntity>
         get() = tracks.filter { it.sourceType == TrackSource.GOOGLE_DRIVE.name && it.resolvedMediaType.isAudioPlayable }
 
+    val youtubeMusicItems: List<TrackEntity>
+        get() = tracks.filter { it.sourceType == TrackSource.YOUTUBE_MUSIC.name }
+
+    val appleMusicItems: List<TrackEntity>
+        get() = tracks.filter { it.sourceType == TrackSource.APPLE_MUSIC.name }
+
+    val spotifyItems: List<TrackEntity>
+        get() = tracks.filter { it.sourceType == TrackSource.SPOTIFY.name }
+
+    val downloadsItems: List<TrackEntity>
+        get() = tracks.filter { it.sourceType == TrackSource.LOCAL.name }
+
     val musicVideoItems: List<TrackEntity>
         get() = tracks.filter { it.resolvedMediaType == MediaType.MUSIC_VIDEO }
 
@@ -156,11 +187,28 @@ class YouMusicianViewModel(application: Application) : AndroidViewModel(applicat
     private val preferencesRepository = app.container.preferencesRepository
     private val pluginManager = app.container.pluginManager
     private val driveAuthManager = app.container.driveAuthManager
+    private val appleMusicTokenHolder = app.container.appleMusicTokenHolder
+    private val spotifyAuthManager = app.container.spotifyAuthManager
 
     val deviceProfile: DeviceProfile = app.container.deviceProfile
 
     private val _driveUiState = MutableStateFlow(GoogleDriveUiState())
     val driveUiState: StateFlow<GoogleDriveUiState> = _driveUiState.asStateFlow()
+
+    private val _youtubeUiState = MutableStateFlow(ExternalServiceUiState())
+    val youtubeUiState: StateFlow<ExternalServiceUiState> = _youtubeUiState.asStateFlow()
+
+    private val _appleMusicUiState = MutableStateFlow(ExternalServiceUiState())
+    val appleMusicUiState: StateFlow<ExternalServiceUiState> = _appleMusicUiState.asStateFlow()
+
+    private val _spotifyUiState = MutableStateFlow(ExternalServiceUiState())
+    val spotifyUiState: StateFlow<ExternalServiceUiState> = _spotifyUiState.asStateFlow()
+
+    val telegramChannels: StateFlow<List<TelegramChannelEntity>> = repository.telegramChannels.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
+    )
 
     val pluginRecords: StateFlow<List<PluginRecord>> = pluginManager.pluginRecords.stateIn(
         scope = viewModelScope,
@@ -764,6 +812,306 @@ class YouMusicianViewModel(application: Application) : AndroidViewModel(applicat
             preferencesRepository.clearDriveAccount()
             _driveUiState.value = GoogleDriveUiState()
             _snackbarMessage.value = "Google Drive disconnected and access revoked."
+        }
+    }
+
+    fun findYouMusicianDriveFolder() {
+        viewModelScope.launch {
+            _driveUiState.update { it.copy(isLoadingFolders = true, lastError = null) }
+            repository.findYouMusicianDriveFolder()
+                .onSuccess { folder ->
+                    if (folder != null) {
+                        _snackbarMessage.value = "Found folder \"${folder.name}\"."
+                        browseDriveFolder(folder.id, folder.name, pushBreadcrumb = true)
+                    } else {
+                        _driveUiState.update { it.copy(isLoadingFolders = false) }
+                        _snackbarMessage.value = "No \"YOU MUSICIAN\" folder found in your Drive. Create one or browse My Drive."
+                    }
+                }
+                .onFailure { err ->
+                    val nextConn = if (err is DriveApiException.TokenExpired) {
+                        GoogleDriveConnectionStatus.TokenExpired(err.message ?: "Session expired. Reconnect Google Drive.")
+                    } else {
+                        _driveUiState.value.connectionStatus
+                    }
+                    _driveUiState.update {
+                        it.copy(
+                            isLoadingFolders = false,
+                            connectionStatus = nextConn,
+                            lastError = err.message,
+                        )
+                    }
+                    _snackbarMessage.value = err.message ?: "Unable to search Drive folders."
+                }
+        }
+    }
+
+    // Multi-channel Telegram management
+    fun addTelegramChannel(rawLink: String, labelOverride: String = "", onResult: (Boolean, String) -> Unit = { _, _ -> }) {
+        viewModelScope.launch {
+            repository.addTelegramChannel(rawLink, labelOverride)
+                .onSuccess { ch ->
+                    val msg = if (ch.isPrivate) {
+                        "Added private channel entry. Add @YouMusician_bot as Admin & configure chat ID on backend before syncing."
+                    } else {
+                        "Added ${ch.handle}. Verify live via your HTTPS backend proxy once @YouMusician_bot is Admin."
+                    }
+                    _snackbarMessage.value = msg
+                    onResult(true, msg)
+                }
+                .onFailure { err ->
+                    val msg = err.message ?: "Invalid Telegram channel link."
+                    _snackbarMessage.value = msg
+                    onResult(false, msg)
+                }
+        }
+    }
+
+    fun removeTelegramChannel(channelId: Long) {
+        viewModelScope.launch {
+            repository.removeTelegramChannel(channelId)
+            _snackbarMessage.value = "Removed channel entry."
+        }
+    }
+
+    // YouTube Music (Official YouTube Data API v3 metadata + official app handoff)
+    fun verifyYouTubeKey(apiKey: String) {
+        viewModelScope.launch {
+            _youtubeUiState.update { it.copy(status = ExternalServiceStatus.Checking, isBusy = true, lastError = null) }
+            repository.verifyYouTubeApiKey(apiKey)
+                .onSuccess { count ->
+                    _youtubeUiState.value = ExternalServiceUiState(
+                        status = ExternalServiceStatus.Connected(
+                            label = "API Key Verified",
+                            detail = "YouTube Data API v3 ready ($count sample results). Playback opens official YouTube Music app.",
+                        ),
+                    )
+                    _snackbarMessage.value = "YouTube Data API v3 verified."
+                }
+                .onFailure { err ->
+                    val msg = err.message ?: "YouTube API verification failed."
+                    _youtubeUiState.value = ExternalServiceUiState(
+                        status = ExternalServiceStatus.Error(msg),
+                        lastError = msg,
+                    )
+                    _snackbarMessage.value = msg
+                }
+        }
+    }
+
+    fun searchYouTubeMusic(query: String, apiKeyOverride: String = "") {
+        viewModelScope.launch {
+            _youtubeUiState.update { it.copy(isBusy = true, lastError = null) }
+            repository.searchAndImportYouTubeMusic(query, apiKeyOverride)
+                .onSuccess { report ->
+                    _lastImportReport.value = report
+                    _youtubeUiState.update {
+                        it.copy(
+                            isBusy = false,
+                            status = ExternalServiceStatus.Connected(
+                                label = "API Key Verified",
+                                detail = "Last search added ${report.importedCount} item(s). Tap any item to open in YouTube Music.",
+                            ),
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    val msg = err.message ?: "YouTube Music search failed."
+                    val nextStatus = if (err is YouTubeApiException.InvalidKey || err is YouTubeApiException.QuotaExceeded) {
+                        ExternalServiceStatus.Error(msg)
+                    } else {
+                        _youtubeUiState.value.status
+                    }
+                    _youtubeUiState.value = ExternalServiceUiState(status = nextStatus, lastError = msg)
+                    _snackbarMessage.value = msg
+                }
+        }
+    }
+
+    fun disconnectYouTube() {
+        viewModelScope.launch {
+            preferencesRepository.clearYouTubeConfig()
+            _youtubeUiState.value = ExternalServiceUiState()
+            _snackbarMessage.value = "YouTube Data API key cleared."
+        }
+    }
+
+    // Apple Music (Official REST API v1 catalog + official app handoff)
+    fun verifyAppleMusic(developerToken: String, storefront: String) {
+        viewModelScope.launch {
+            _appleMusicUiState.update { it.copy(status = ExternalServiceStatus.Checking, isBusy = true, lastError = null) }
+            repository.verifyAppleMusicToken(developerToken, storefront)
+                .onSuccess { sfName ->
+                    _appleMusicUiState.value = ExternalServiceUiState(
+                        status = ExternalServiceStatus.Connected(
+                            label = "Storefront: $sfName",
+                            detail = "Developer token held in memory only. Playback opens the official Apple Music app.",
+                        ),
+                    )
+                    _snackbarMessage.value = "Apple Music verified ($sfName)."
+                }
+                .onFailure { err ->
+                    val msg = err.message ?: "Apple Music verification failed."
+                    val nextStatus = if (err is AppleMusicApiException.TokenInvalid) {
+                        ExternalServiceStatus.SessionExpired(msg)
+                    } else {
+                        ExternalServiceStatus.Error(msg)
+                    }
+                    _appleMusicUiState.value = ExternalServiceUiState(status = nextStatus, lastError = msg)
+                    _snackbarMessage.value = msg
+                }
+        }
+    }
+
+    fun searchAppleMusic(term: String, storefront: String) {
+        viewModelScope.launch {
+            _appleMusicUiState.update { it.copy(isBusy = true, lastError = null) }
+            repository.searchAndImportAppleMusic(term, storefront)
+                .onSuccess { report ->
+                    _lastImportReport.value = report
+                    _appleMusicUiState.update { it.copy(isBusy = false) }
+                }
+                .onFailure { err ->
+                    val msg = err.message ?: "Apple Music catalog search failed."
+                    val nextStatus = if (err is AppleMusicApiException.TokenInvalid) {
+                        ExternalServiceStatus.SessionExpired(msg)
+                    } else {
+                        ExternalServiceStatus.Error(msg)
+                    }
+                    _appleMusicUiState.value = ExternalServiceUiState(status = nextStatus, lastError = msg)
+                    _snackbarMessage.value = msg
+                }
+        }
+    }
+
+    fun disconnectAppleMusic() {
+        viewModelScope.launch {
+            appleMusicTokenHolder.clear()
+            preferencesRepository.clearAppleMusic()
+            _appleMusicUiState.value = ExternalServiceUiState()
+            _snackbarMessage.value = "Apple Music token cleared from memory."
+        }
+    }
+
+    // Spotify (Official OAuth 2.0 PKCE + Web API v1 + official app handoff)
+    fun startSpotifyConnect(clientId: String, onLaunchUrl: (String) -> Unit) {
+        viewModelScope.launch {
+            _spotifyUiState.update { it.copy(status = ExternalServiceStatus.Checking, isBusy = true, lastError = null) }
+            spotifyAuthManager.startPkceFlow(clientId)
+                .onSuccess { challenge ->
+                    preferencesRepository.setSpotifyClientId(clientId.trim())
+                    _spotifyUiState.update {
+                        it.copy(
+                            isBusy = false,
+                            status = ExternalServiceStatus.Checking,
+                            lastError = null,
+                        )
+                    }
+                    onLaunchUrl(challenge.authorizationUrl)
+                }
+                .onFailure { err ->
+                    val msg = err.message ?: "Invalid Spotify Client ID."
+                    _spotifyUiState.value = ExternalServiceUiState(
+                        status = ExternalServiceStatus.Error(msg),
+                        lastError = msg,
+                    )
+                    _snackbarMessage.value = msg
+                }
+        }
+    }
+
+    fun handleSpotifyRedirect(uri: Uri) {
+        viewModelScope.launch {
+            _spotifyUiState.update { it.copy(status = ExternalServiceStatus.Checking, isBusy = true, lastError = null) }
+            when (val outcome = spotifyAuthManager.handleRedirectUri(uri)) {
+                is SpotifyTokenOutcome.Success -> verifySpotify()
+                is SpotifyTokenOutcome.Failed -> {
+                    _spotifyUiState.value = ExternalServiceUiState(
+                        status = ExternalServiceStatus.Error(outcome.message),
+                        lastError = outcome.message,
+                    )
+                    _snackbarMessage.value = outcome.message
+                }
+            }
+        }
+    }
+
+    fun verifySpotify() {
+        viewModelScope.launch {
+            _spotifyUiState.update { it.copy(status = ExternalServiceStatus.Checking, isBusy = true, lastError = null) }
+            repository.verifySpotifyConnection()
+                .onSuccess { me ->
+                    val name = me.displayName?.ifBlank { me.id } ?: me.id
+                    val tier = me.product.orEmpty().ifBlank { "standard" }.replaceFirstChar { it.uppercase() }
+                    _spotifyUiState.value = ExternalServiceUiState(
+                        status = ExternalServiceStatus.Connected(
+                            label = "$name ($tier)",
+                            detail = "OAuth 2.0 PKCE session active in memory. Playback opens official Spotify app.",
+                        ),
+                    )
+                    _snackbarMessage.value = "Spotify connected: $name ($tier)."
+                }
+                .onFailure { err ->
+                    val msg = err.message ?: "Spotify verification failed."
+                    val nextStatus = if (err is SpotifyApiException.TokenExpired) {
+                        ExternalServiceStatus.SessionExpired(msg)
+                    } else {
+                        ExternalServiceStatus.Error(msg)
+                    }
+                    _spotifyUiState.value = ExternalServiceUiState(status = nextStatus, lastError = msg)
+                    _snackbarMessage.value = msg
+                }
+        }
+    }
+
+    fun syncSpotifySavedTracks() {
+        viewModelScope.launch {
+            _spotifyUiState.update { it.copy(isBusy = true, lastError = null) }
+            repository.syncSpotifySavedTracks()
+                .onSuccess { report ->
+                    _lastImportReport.value = report
+                    _spotifyUiState.update { it.copy(isBusy = false) }
+                }
+                .onFailure { err ->
+                    val msg = err.message ?: "Spotify library sync failed."
+                    val nextStatus = if (err is SpotifyApiException.TokenExpired) {
+                        ExternalServiceStatus.SessionExpired(msg)
+                    } else {
+                        ExternalServiceStatus.Error(msg)
+                    }
+                    _spotifyUiState.value = ExternalServiceUiState(status = nextStatus, lastError = msg)
+                    _snackbarMessage.value = msg
+                }
+        }
+    }
+
+    fun searchSpotify(query: String) {
+        viewModelScope.launch {
+            _spotifyUiState.update { it.copy(isBusy = true, lastError = null) }
+            repository.searchAndImportSpotify(query)
+                .onSuccess { report ->
+                    _lastImportReport.value = report
+                    _spotifyUiState.update { it.copy(isBusy = false) }
+                }
+                .onFailure { err ->
+                    val msg = err.message ?: "Spotify search failed."
+                    val nextStatus = if (err is SpotifyApiException.TokenExpired) {
+                        ExternalServiceStatus.SessionExpired(msg)
+                    } else {
+                        ExternalServiceStatus.Error(msg)
+                    }
+                    _spotifyUiState.value = ExternalServiceUiState(status = nextStatus, lastError = msg)
+                    _snackbarMessage.value = msg
+                }
+        }
+    }
+
+    fun disconnectSpotify() {
+        viewModelScope.launch {
+            spotifyAuthManager.clearSession()
+            preferencesRepository.clearSpotifyAccount()
+            _spotifyUiState.value = ExternalServiceUiState()
+            _snackbarMessage.value = "Spotify disconnected and session tokens cleared."
         }
     }
 

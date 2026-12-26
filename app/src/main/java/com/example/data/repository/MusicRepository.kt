@@ -13,6 +13,7 @@ import com.example.data.model.PlaylistEntity
 import com.example.data.model.PlaylistTrackCrossRef
 import com.example.data.model.PlaylistWithTracks
 import com.example.data.model.SyncLogEntity
+import com.example.data.model.TelegramChannelEntity
 import com.example.data.model.TrackEntity
 import com.example.data.model.TrackSource
 import com.example.network.BatchImportResponseDto
@@ -20,7 +21,12 @@ import com.example.network.ChannelConnectionEvaluator
 import com.example.network.ChannelStatusDto
 import com.example.network.SecurityValidator
 import com.example.network.TelegramBackendClient
+import com.example.network.TelegramChannelParser
 import com.example.network.UpdateTrackMetadataRequestDto
+import com.example.network.apple.AppleMusicApi
+import com.example.network.apple.AppleMusicApiException
+import com.example.network.apple.AppleMusicClient
+import com.example.network.apple.AppleMusicTokenHolder
 import com.example.network.drive.DriveAboutDto
 import com.example.network.drive.DriveApiException
 import com.example.network.drive.DriveFolderItem
@@ -30,6 +36,14 @@ import com.example.network.drive.GoogleDriveAuthManager
 import com.example.network.drive.GoogleDriveClient
 import com.example.network.drive.GoogleDriveConnectionEvaluator
 import com.example.network.drive.GoogleDriveMediaClassifier
+import com.example.network.spotify.SpotifyApi
+import com.example.network.spotify.SpotifyApiException
+import com.example.network.spotify.SpotifyAuthManager
+import com.example.network.spotify.SpotifyClient
+import com.example.network.spotify.SpotifyUserDto
+import com.example.network.youtube.YouTubeApiException
+import com.example.network.youtube.YouTubeDataApi
+import com.example.network.youtube.YouTubeMusicClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -43,10 +57,16 @@ class MusicRepository(
     private val preferencesRepository: PreferencesRepository,
     private val driveAuthManager: GoogleDriveAuthManager? = null,
     private val driveApiFactory: ((() -> String?) -> GoogleDriveApi) = { provider -> GoogleDriveClient.create(provider) },
+    private val youtubeApiFactory: () -> YouTubeDataApi = { YouTubeMusicClient.create() },
+    private val appleMusicTokenHolder: AppleMusicTokenHolder? = null,
+    private val appleMusicApiFactory: ((() -> String?) -> AppleMusicApi) = { provider -> AppleMusicClient.create(provider) },
+    private val spotifyAuthManager: SpotifyAuthManager? = null,
+    private val spotifyApiFactory: ((() -> String?) -> SpotifyApi) = { provider -> SpotifyClient.create(provider) },
 ) {
     val allTracks: Flow<List<TrackEntity>> = dao.observeAllTracks()
     val playlistsWithTracks: Flow<List<PlaylistWithTracks>> = dao.observePlaylistsWithTracks()
     val syncLogs: Flow<List<SyncLogEntity>> = dao.observeSyncLogs()
+    val telegramChannels: Flow<List<TelegramChannelEntity>> = dao.observeTelegramChannels()
 
     fun observePlaylist(playlistId: Long): Flow<PlaylistWithTracks?> =
         dao.observePlaylistWithTracks(playlistId)
@@ -183,6 +203,9 @@ class MusicRepository(
         val existingHash = dao.findByContentHash(candidate.contentHash)
         val existingTg = candidate.telegramFileId?.let { dao.findByTelegramFileId(it) }
         val existingDrive = candidate.driveFileId?.let { dao.findByDriveFileId(it) }
+        val existingExternal = candidate.externalTrackId?.let {
+            dao.findByExternalTrackId(candidate.sourceType, it)
+        }
         // Don't collapse distinct images/attachments sharing generic captions
         val isGenericVisual = candidate.resolvedMediaType == MediaType.IMAGE || candidate.resolvedMediaType == MediaType.OTHER
         val existingMeta = if (isGenericVisual) null else dao.findByMetadataFingerprint(candidate.metadataFingerprint)
@@ -197,6 +220,8 @@ class MusicRepository(
             existingByTelegramUniqueId = existingUnique,
             driveFileId = candidate.driveFileId,
             existingByDriveFileId = existingDrive,
+            externalTrackId = candidate.externalTrackId,
+            existingByExternalTrackId = existingExternal,
         )
         if (result is DuplicateCheckResult.Unique || !skipDuplicates) {
             dao.insertTrack(candidate)
@@ -220,7 +245,8 @@ class MusicRepository(
                     is DuplicateCheckResult.Unique -> imported++
                     is DuplicateCheckResult.ExactHashDuplicate,
                     is DuplicateCheckResult.TelegramFileDuplicate,
-                    is DuplicateCheckResult.DriveFileDuplicate -> {
+                    is DuplicateCheckResult.DriveFileDuplicate,
+                    is DuplicateCheckResult.ExternalTrackDuplicate -> {
                         if (skipDuplicates) {
                             exactDupes++
                             skippedNames.add("${extracted.track.title} (exact duplicate)")
@@ -419,6 +445,7 @@ class MusicRepository(
                     }
                     is DuplicateCheckResult.TelegramFileDuplicate,
                     is DuplicateCheckResult.DriveFileDuplicate,
+                    is DuplicateCheckResult.ExternalTrackDuplicate,
                     is DuplicateCheckResult.ExactHashDuplicate -> {
                         exactDupes++
                         skippedNames.add("${entity.title} (already synced)")
@@ -556,6 +583,7 @@ class MusicRepository(
                         is DuplicateCheckResult.Unique -> imported++
                         is DuplicateCheckResult.DriveFileDuplicate,
                         is DuplicateCheckResult.TelegramFileDuplicate,
+                        is DuplicateCheckResult.ExternalTrackDuplicate,
                         is DuplicateCheckResult.ExactHashDuplicate -> {
                             exactDupes++
                             skippedNames.add("${entity.title} (already synced)")
@@ -617,6 +645,333 @@ class MusicRepository(
                     ),
                 )
             }
+            Result.failure(mapped)
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Multi-channel Telegram management
+    // ------------------------------------------------------------------
+
+    suspend fun addTelegramChannel(rawLink: String, labelOverride: String = ""): Result<TelegramChannelEntity> =
+        withContext(Dispatchers.IO) {
+            TelegramChannelParser.parse(rawLink).mapCatching { parsed ->
+                val existing = dao.findTelegramChannelByUrl(parsed.canonicalUrl)
+                val entity = TelegramChannelEntity(
+                    id = existing?.id ?: 0L,
+                    title = labelOverride.trim().ifBlank { parsed.handle },
+                    channelUrl = parsed.canonicalUrl,
+                    handle = parsed.handle,
+                    isPrivate = parsed.isPrivate,
+                    isVerified = false, // Never mark verified until live backend check passes
+                    botIsAdmin = false,
+                    lastError = if (parsed.isPrivate) parsed.setupGuidance else null,
+                )
+                val id = dao.upsertTelegramChannel(entity)
+                entity.copy(id = if (id > 0L) id else entity.id)
+            }
+        }
+
+    suspend fun removeTelegramChannel(channelId: Long) = withContext(Dispatchers.IO) {
+        dao.deleteTelegramChannel(channelId)
+    }
+
+    // ------------------------------------------------------------------
+    // Google Drive helper: find folder named "YOU MUSICIAN"
+    // ------------------------------------------------------------------
+
+    suspend fun findYouMusicianDriveFolder(): Result<DriveFolderItem?> = withContext(Dispatchers.IO) {
+        try {
+            val api = requireDriveApi()
+            val resp = api.listFiles(
+                query = "mimeType = '${GoogleDriveMediaClassifier.FOLDER_MIME_TYPE}' and name contains 'YOU MUSICIAN' and trashed = false",
+                pageSize = 10,
+                orderBy = "modifiedTime desc",
+            )
+            val match = resp.files.firstOrNull {
+                it.mimeType == GoogleDriveMediaClassifier.FOLDER_MIME_TYPE && it.id.isNotBlank()
+            }?.let { DriveFolderItem(id = it.id, name = it.name, modifiedTime = it.modifiedTime.orEmpty()) }
+            Result.success(match)
+        } catch (err: Throwable) {
+            val mapped = GoogleDriveClient.mapError(err)
+            if (mapped is DriveApiException.TokenExpired) {
+                driveAuthManager?.clearInvalidToken()
+            }
+            Result.failure(mapped)
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // YouTube Music (official YouTube Data API v3 metadata + app handoff)
+    // ------------------------------------------------------------------
+
+    suspend fun verifyYouTubeApiKey(apiKey: String): Result<Int> = withContext(Dispatchers.IO) {
+        val clean = apiKey.trim()
+        if (clean.length < 15) {
+            return@withContext Result.failure(
+                YouTubeApiException.InvalidKey("Enter a valid YouTube Data API v3 key from Google Cloud Console."),
+            )
+        }
+        try {
+            val resp = youtubeApiFactory().searchMusicVideos(
+                query = "acoustic music",
+                maxResults = 3,
+                apiKey = clean,
+            )
+            preferencesRepository.setYouTubeConfig(clean, "acoustic music")
+            Result.success(resp.items.size)
+        } catch (err: Throwable) {
+            Result.failure(YouTubeMusicClient.mapError(err))
+        }
+    }
+
+    suspend fun searchAndImportYouTubeMusic(query: String, apiKeyOverride: String = ""): Result<ImportReport> =
+        withContext(Dispatchers.IO) {
+            val prefs = preferencesRepository.getSnapshot()
+            val key = apiKeyOverride.trim().ifBlank { prefs.youtubeApiKey }
+            if (key.isBlank()) {
+                return@withContext Result.failure(
+                    YouTubeApiException.InvalidKey("Configure your YouTube Data API v3 key in Connections > YouTube Music."),
+                )
+            }
+            try {
+                val resp = youtubeApiFactory().searchMusicVideos(query = query.trim().ifBlank { "music" }, apiKey = key)
+                var imported = 0
+                var skipped = 0
+                val skippedItems = mutableListOf<String>()
+                for (item in resp.items) {
+                    val entity = YouTubeMusicClient.toTrackEntity(item) ?: continue
+                    when (insertTrackWithDuplicateCheck(entity, skipDuplicates = true)) {
+                        is DuplicateCheckResult.Unique -> imported++
+                        else -> {
+                            skipped++
+                            skippedItems.add(entity.title)
+                        }
+                    }
+                }
+                preferencesRepository.setYouTubeLastSyncedAt(Instant.now().toString())
+                dao.insertSyncLog(
+                    SyncLogEntity(
+                        source = "YOUTUBE_SYNC",
+                        importedCount = imported,
+                        skippedDuplicates = skipped,
+                        failedCount = 0,
+                        status = "SUCCESS",
+                        message = "Added $imported YouTube Music metadata item(s), skipped $skipped duplicate(s).",
+                    ),
+                )
+                Result.success(
+                    ImportReport(
+                        importedCount = imported,
+                        exactDuplicatesSkipped = skipped,
+                        skippedItems = skippedItems,
+                        sourceLabel = "YouTube Music (Data API v3)",
+                    ),
+                )
+            } catch (err: Throwable) {
+                Result.failure(YouTubeMusicClient.mapError(err))
+            }
+        }
+
+    // ------------------------------------------------------------------
+    // Apple Music (official MusicKit REST v1 + app handoff)
+    // ------------------------------------------------------------------
+
+    suspend fun verifyAppleMusicToken(devToken: String, storefront: String): Result<String> =
+        withContext(Dispatchers.IO) {
+            val cleanToken = devToken.trim()
+            val sf = storefront.trim().lowercase().ifBlank { "us" }
+            if (cleanToken.length < 20) {
+                return@withContext Result.failure(
+                    AppleMusicApiException.TokenInvalid("Paste a valid MusicKit Developer Token JWT generated by your Apple Developer backend."),
+                )
+            }
+            if (!AppleMusicClient.isValidStorefront(sf)) {
+                return@withContext Result.failure(
+                    AppleMusicApiException.RegionRestricted("Storefront must be a 2-letter ISO code (e.g. us, gb, bd, in)."),
+                )
+            }
+            val holder = appleMusicTokenHolder
+                ?: return@withContext Result.failure(AppleMusicApiException.TokenInvalid("Apple Music token holder unavailable."))
+            holder.setDeveloperToken(cleanToken)
+            try {
+                val resp = appleMusicApiFactory { holder.currentDeveloperToken() }.getStorefront(sf)
+                val name = resp.data.firstOrNull()?.attributes?.name?.ifBlank { sf.uppercase() } ?: sf.uppercase()
+                preferencesRepository.setAppleMusicStorefront(sf)
+                Result.success(name)
+            } catch (err: Throwable) {
+                val mapped = AppleMusicClient.mapError(err)
+                if (mapped is AppleMusicApiException.TokenInvalid) holder.clear()
+                Result.failure(mapped)
+            }
+        }
+
+    suspend fun searchAndImportAppleMusic(term: String, storefront: String): Result<ImportReport> =
+        withContext(Dispatchers.IO) {
+            val holder = appleMusicTokenHolder
+                ?: return@withContext Result.failure(AppleMusicApiException.TokenInvalid("Apple Music token holder unavailable."))
+            if (!holder.hasToken()) {
+                return@withContext Result.failure(
+                    AppleMusicApiException.TokenInvalid("Connect Apple Music with a Developer Token first."),
+                )
+            }
+            val sf = storefront.trim().lowercase().ifBlank { "us" }
+            try {
+                val resp = appleMusicApiFactory { holder.currentDeveloperToken() }
+                    .searchCatalog(storefront = sf, term = term.trim().ifBlank { "acoustic" })
+                val songs = resp.results?.songs?.data.orEmpty()
+                var imported = 0
+                var skipped = 0
+                val skippedItems = mutableListOf<String>()
+                for (song in songs) {
+                    val entity = AppleMusicClient.toTrackEntity(song, sf) ?: continue
+                    when (insertTrackWithDuplicateCheck(entity, skipDuplicates = true)) {
+                        is DuplicateCheckResult.Unique -> imported++
+                        else -> {
+                            skipped++
+                            skippedItems.add(entity.title)
+                        }
+                    }
+                }
+                preferencesRepository.setAppleMusicLastSyncedAt(Instant.now().toString())
+                dao.insertSyncLog(
+                    SyncLogEntity(
+                        source = "APPLE_MUSIC_SYNC",
+                        importedCount = imported,
+                        skippedDuplicates = skipped,
+                        failedCount = 0,
+                        status = "SUCCESS",
+                        message = "Added $imported Apple Music catalog item(s), skipped $skipped duplicate(s).",
+                    ),
+                )
+                Result.success(
+                    ImportReport(
+                        importedCount = imported,
+                        exactDuplicatesSkipped = skipped,
+                        skippedItems = skippedItems,
+                        sourceLabel = "Apple Music (${sf.uppercase()})",
+                    ),
+                )
+            } catch (err: Throwable) {
+                val mapped = AppleMusicClient.mapError(err)
+                if (mapped is AppleMusicApiException.TokenInvalid) holder.clear()
+                Result.failure(mapped)
+            }
+        }
+
+    // ------------------------------------------------------------------
+    // Spotify (official OAuth 2.0 PKCE + Web API v1 + app handoff)
+    // ------------------------------------------------------------------
+
+    suspend fun verifySpotifyConnection(): Result<SpotifyUserDto> = withContext(Dispatchers.IO) {
+        val auth = spotifyAuthManager
+            ?: return@withContext Result.failure(SpotifyApiException.TokenExpired("Spotify auth manager unavailable."))
+        if (!auth.hasActiveSession()) {
+            return@withContext Result.failure(SpotifyApiException.TokenExpired("Connect your Spotify account to verify."))
+        }
+        try {
+            val me = spotifyApiFactory { auth.currentAccessToken() }.getMe()
+            preferencesRepository.setSpotifyAccount(
+                displayName = me.displayName?.ifBlank { me.id } ?: me.id,
+                product = me.product.orEmpty().ifBlank { "unknown" },
+            )
+            Result.success(me)
+        } catch (err: Throwable) {
+            val mapped = SpotifyClient.mapError(err)
+            if (mapped is SpotifyApiException.TokenExpired) auth.clearSession()
+            Result.failure(mapped)
+        }
+    }
+
+    suspend fun syncSpotifySavedTracks(): Result<ImportReport> = withContext(Dispatchers.IO) {
+        val auth = spotifyAuthManager
+            ?: return@withContext Result.failure(SpotifyApiException.TokenExpired("Spotify auth manager unavailable."))
+        if (!auth.hasActiveSession()) {
+            return@withContext Result.failure(SpotifyApiException.TokenExpired("Connect your Spotify account first."))
+        }
+        try {
+            val prefs = preferencesRepository.getSnapshot()
+            val isPremium = prefs.spotifyAccountProduct.equals("premium", ignoreCase = true) ||
+                prefs.spotifyAccountProduct.isBlank()
+            val resp = spotifyApiFactory { auth.currentAccessToken() }.getSavedTracks(limit = 50, offset = 0)
+            var imported = 0
+            var skipped = 0
+            val skippedItems = mutableListOf<String>()
+            for (item in resp.items) {
+                val trackDto = item.track ?: continue
+                val entity = SpotifyClient.toTrackEntity(trackDto, isPremiumUser = isPremium) ?: continue
+                when (insertTrackWithDuplicateCheck(entity, skipDuplicates = true)) {
+                    is DuplicateCheckResult.Unique -> imported++
+                    else -> {
+                        skipped++
+                        skippedItems.add(entity.title)
+                    }
+                }
+            }
+            preferencesRepository.setSpotifyLastSyncedAt(Instant.now().toString())
+            dao.insertSyncLog(
+                SyncLogEntity(
+                    source = "SPOTIFY_SYNC",
+                    importedCount = imported,
+                    skippedDuplicates = skipped,
+                    failedCount = 0,
+                    status = "SUCCESS",
+                    message = "Synced $imported saved Spotify track(s), skipped $skipped duplicate(s).",
+                ),
+            )
+            Result.success(
+                ImportReport(
+                    importedCount = imported,
+                    exactDuplicatesSkipped = skipped,
+                    skippedItems = skippedItems,
+                    sourceLabel = "Spotify Library",
+                ),
+            )
+        } catch (err: Throwable) {
+            val mapped = SpotifyClient.mapError(err)
+            if (mapped is SpotifyApiException.TokenExpired) auth.clearSession()
+            Result.failure(mapped)
+        }
+    }
+
+    suspend fun searchAndImportSpotify(query: String): Result<ImportReport> = withContext(Dispatchers.IO) {
+        val auth = spotifyAuthManager
+            ?: return@withContext Result.failure(SpotifyApiException.TokenExpired("Spotify auth manager unavailable."))
+        if (!auth.hasActiveSession()) {
+            return@withContext Result.failure(SpotifyApiException.TokenExpired("Connect your Spotify account first."))
+        }
+        try {
+            val prefs = preferencesRepository.getSnapshot()
+            val isPremium = prefs.spotifyAccountProduct.equals("premium", ignoreCase = true) ||
+                prefs.spotifyAccountProduct.isBlank()
+            val resp = spotifyApiFactory { auth.currentAccessToken() }
+                .searchTracks(query = query.trim().ifBlank { "acoustic" })
+            val items = resp.tracks?.items.orEmpty()
+            var imported = 0
+            var skipped = 0
+            val skippedItems = mutableListOf<String>()
+            for (dto in items) {
+                val entity = SpotifyClient.toTrackEntity(dto, isPremiumUser = isPremium) ?: continue
+                when (insertTrackWithDuplicateCheck(entity, skipDuplicates = true)) {
+                    is DuplicateCheckResult.Unique -> imported++
+                    else -> {
+                        skipped++
+                        skippedItems.add(entity.title)
+                    }
+                }
+            }
+            preferencesRepository.setSpotifyLastSyncedAt(Instant.now().toString())
+            Result.success(
+                ImportReport(
+                    importedCount = imported,
+                    exactDuplicatesSkipped = skipped,
+                    skippedItems = skippedItems,
+                    sourceLabel = "Spotify Search",
+                ),
+            )
+        } catch (err: Throwable) {
+            val mapped = SpotifyClient.mapError(err)
+            if (mapped is SpotifyApiException.TokenExpired) auth.clearSession()
             Result.failure(mapped)
         }
     }

@@ -11,6 +11,7 @@ sealed class DuplicateCheckResult {
     data class ExactHashDuplicate(val existingTrack: TrackEntity) : DuplicateCheckResult()
     data class TelegramFileDuplicate(val existingTrack: TrackEntity) : DuplicateCheckResult()
     data class DriveFileDuplicate(val existingTrack: TrackEntity) : DuplicateCheckResult()
+    data class ExternalTrackDuplicate(val existingTrack: TrackEntity) : DuplicateCheckResult()
     data class MetadataDuplicate(val existingTrack: TrackEntity) : DuplicateCheckResult()
 }
 
@@ -78,6 +79,8 @@ object DuplicateDetector {
         existingByTelegramUniqueId: TrackEntity? = null,
         driveFileId: String? = null,
         existingByDriveFileId: TrackEntity? = null,
+        externalTrackId: String? = null,
+        existingByExternalTrackId: TrackEntity? = null,
     ): DuplicateCheckResult {
         if (!telegramFileUniqueId.isNullOrBlank() && existingByTelegramUniqueId != null) {
             return DuplicateCheckResult.TelegramFileDuplicate(existingByTelegramUniqueId)
@@ -87,6 +90,9 @@ object DuplicateDetector {
         }
         if (!driveFileId.isNullOrBlank() && existingByDriveFileId != null) {
             return DuplicateCheckResult.DriveFileDuplicate(existingByDriveFileId)
+        }
+        if (!externalTrackId.isNullOrBlank() && existingByExternalTrackId != null) {
+            return DuplicateCheckResult.ExternalTrackDuplicate(existingByExternalTrackId)
         }
         if (contentHash.isNotBlank() && existingByHash != null) {
             return DuplicateCheckResult.ExactHashDuplicate(existingByHash)

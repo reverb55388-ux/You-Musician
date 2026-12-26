@@ -22,13 +22,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddToDrive
+import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.MusicVideo
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sync
@@ -109,6 +112,9 @@ fun HomeScreen(
         MediaShortcut("All Music", uiState.allMusicItems.size, Icons.Filled.LibraryMusic, CategoryBlue, LibrarySubTab.ALL_MUSIC, "circle_all_music"),
         MediaShortcut("Telegram", uiState.telegramMusicItems.size, Icons.Filled.Sync, Color(0xFF0284C7), LibrarySubTab.TELEGRAM_MUSIC, "circle_telegram"),
         MediaShortcut("Drive", uiState.googleDriveMusicItems.size, Icons.Filled.AddToDrive, Color(0xFF16A34A), LibrarySubTab.GOOGLE_DRIVE_MUSIC, "circle_drive"),
+        MediaShortcut("YouTube", uiState.youtubeMusicItems.size, Icons.Filled.PlayCircle, Color(0xFFDC2626), LibrarySubTab.YOUTUBE_MUSIC, "circle_youtube"),
+        MediaShortcut("Apple", uiState.appleMusicItems.size, Icons.Filled.Album, Color(0xFFEC4899), LibrarySubTab.APPLE_MUSIC, "circle_apple"),
+        MediaShortcut("Spotify", uiState.spotifyItems.size, Icons.Filled.GraphicEq, Color(0xFF1DB954), LibrarySubTab.SPOTIFY, "circle_spotify"),
         MediaShortcut("Audio", uiState.audioItems.size, Icons.Filled.MusicNote, Color(0xFF0EA5E9), LibrarySubTab.AUDIO, "circle_audio"),
         MediaShortcut("Music Videos", uiState.musicVideoItems.size, Icons.Filled.MusicVideo, CategoryOrange, LibrarySubTab.MUSIC_VIDEOS, "circle_music_videos"),
         MediaShortcut("Videos", uiState.videoItems.size, Icons.Filled.Videocam, CategoryPurple, LibrarySubTab.VIDEOS, "circle_videos"),
@@ -234,7 +240,7 @@ fun HomeScreen(
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = if (uiState.tracks.isEmpty()) {
-                            "Connect Telegram, Google Drive, or import media"
+                            "Connect Telegram, Drive, YouTube, Apple, or Spotify"
                         } else {
                             "${uiState.allMusicItems.size} audio • ${uiState.allVideoItems.size} video • ${uiState.imageItems.size} image"
                         },
@@ -325,7 +331,7 @@ fun HomeScreen(
                 QuickActionPill(
                     icon = Icons.Filled.FolderOpen,
                     title = "Import Local Media",
-                    subtitle = "${uiState.tracks.size} total items • ${uiState.telegramItems.size} TG • ${uiState.googleDriveItems.size} Drive",
+                    subtitle = "${uiState.tracks.size} items • TG ${uiState.telegramItems.size} • Drive ${uiState.googleDriveItems.size} • YT ${uiState.youtubeMusicItems.size} • AM ${uiState.appleMusicItems.size} • SP ${uiState.spotifyItems.size}",
                     accentColor = MaterialTheme.colorScheme.primary,
                     onClick = onImportClick,
                     modifier = Modifier.fillMaxWidth().testTag("home_import_tile"),

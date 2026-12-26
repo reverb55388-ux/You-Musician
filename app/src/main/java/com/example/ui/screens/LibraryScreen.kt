@@ -78,6 +78,10 @@ enum class LibrarySubTab(val label: String) {
     ALL_MUSIC("All Music"),
     TELEGRAM_MUSIC("Telegram Music"),
     GOOGLE_DRIVE_MUSIC("Google Drive Music"),
+    YOUTUBE_MUSIC("YouTube Music"),
+    APPLE_MUSIC("Apple Music"),
+    SPOTIFY("Spotify"),
+    DOWNLOADS("Downloads"),
     ALL_VIDEOS("All Videos"),
     AUDIO("Audio"),
     MUSIC_VIDEOS("Music Videos"),
@@ -158,6 +162,10 @@ fun LibraryScreen(
             LibrarySubTab.ALL_MUSIC -> uiState.filteredTracks.filter { it.resolvedMediaType.isAudioPlayable }
             LibrarySubTab.TELEGRAM_MUSIC -> uiState.telegramMusicItems.filter(matchesQuery)
             LibrarySubTab.GOOGLE_DRIVE_MUSIC -> uiState.googleDriveMusicItems.filter(matchesQuery)
+            LibrarySubTab.YOUTUBE_MUSIC -> uiState.youtubeMusicItems.filter(matchesQuery)
+            LibrarySubTab.APPLE_MUSIC -> uiState.appleMusicItems.filter(matchesQuery)
+            LibrarySubTab.SPOTIFY -> uiState.spotifyItems.filter(matchesQuery)
+            LibrarySubTab.DOWNLOADS -> uiState.downloadsItems.filter(matchesQuery)
             LibrarySubTab.ALL_VIDEOS -> uiState.allVideoItems.filter(matchesQuery)
             LibrarySubTab.AUDIO -> uiState.tracks.filter { it.resolvedMediaType == MediaType.AUDIO && matchesQuery(it) }
             LibrarySubTab.MUSIC_VIDEOS -> uiState.tracks.filter { it.resolvedMediaType == MediaType.MUSIC_VIDEO && matchesQuery(it) }
@@ -259,6 +267,10 @@ fun LibraryScreen(
                         LibrarySubTab.ALL_MUSIC -> uiState.allMusicItems.size.takeIf { it > 0 }?.let { " ($it)" } ?: ""
                         LibrarySubTab.TELEGRAM_MUSIC -> uiState.telegramMusicItems.size.takeIf { it > 0 }?.let { " ($it)" } ?: ""
                         LibrarySubTab.GOOGLE_DRIVE_MUSIC -> uiState.googleDriveMusicItems.size.takeIf { it > 0 }?.let { " ($it)" } ?: ""
+                        LibrarySubTab.YOUTUBE_MUSIC -> uiState.youtubeMusicItems.size.takeIf { it > 0 }?.let { " ($it)" } ?: ""
+                        LibrarySubTab.APPLE_MUSIC -> uiState.appleMusicItems.size.takeIf { it > 0 }?.let { " ($it)" } ?: ""
+                        LibrarySubTab.SPOTIFY -> uiState.spotifyItems.size.takeIf { it > 0 }?.let { " ($it)" } ?: ""
+                        LibrarySubTab.DOWNLOADS -> uiState.downloadsItems.size.takeIf { it > 0 }?.let { " ($it)" } ?: ""
                         LibrarySubTab.ALL_VIDEOS -> uiState.allVideoItems.size.takeIf { it > 0 }?.let { " ($it)" } ?: ""
                         LibrarySubTab.AUDIO -> uiState.audioItems.size.takeIf { it > 0 }?.let { " ($it)" } ?: ""
                         LibrarySubTab.MUSIC_VIDEOS -> uiState.musicVideoItems.size.takeIf { it > 0 }?.let { " ($it)" } ?: ""
@@ -674,6 +686,9 @@ private fun ImageGalleryCard(
                     when (track.sourceType) {
                         "TELEGRAM" -> append(" • TG")
                         "GOOGLE_DRIVE" -> append(" • DRIVE")
+                        "YOUTUBE_MUSIC" -> append(" • YT")
+                        "APPLE_MUSIC" -> append(" • APPLE")
+                        "SPOTIFY" -> append(" • SPOTIFY")
                         else -> append(" • LOCAL")
                     }
                 }

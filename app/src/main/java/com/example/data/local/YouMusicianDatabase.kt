@@ -11,6 +11,7 @@ import com.example.data.model.PlaylistEntity
 import com.example.data.model.PlaylistTrackCrossRef
 import com.example.data.model.PluginErrorLogEntity
 import com.example.data.model.SyncLogEntity
+import com.example.data.model.TelegramChannelEntity
 import com.example.data.model.TrackEntity
 
 /**
@@ -28,8 +29,9 @@ import com.example.data.model.TrackEntity
         SyncLogEntity::class,
         InstalledPluginEntity::class,
         PluginErrorLogEntity::class,
+        TelegramChannelEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 abstract class YouMusicianDatabase : RoomDatabase() {
@@ -116,6 +118,38 @@ abstract class YouMusicianDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tracks ADD COLUMN externalTrackId TEXT")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN externalPlaybackUrl TEXT")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN availabilityStatus TEXT NOT NULL DEFAULT 'AVAILABLE'")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN sourceChannelId TEXT")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_tracks_externalTrackId ON tracks(externalTrackId)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_tracks_sourceType ON tracks(sourceType)",
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `telegram_channels` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `channelUrl` TEXT NOT NULL,
+                        `handle` TEXT NOT NULL,
+                        `isPrivate` INTEGER NOT NULL,
+                        `isVerified` INTEGER NOT NULL,
+                        `botIsAdmin` INTEGER NOT NULL,
+                        `trackCount` INTEGER NOT NULL,
+                        `lastSyncedAt` TEXT NOT NULL,
+                        `lastError` TEXT,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         @Volatile
         private var instance: YouMusicianDatabase? = null
 
@@ -126,7 +160,13 @@ abstract class YouMusicianDatabase : RoomDatabase() {
                     YouMusicianDatabase::class.java,
                     DB_NAME,
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                    )
                     .build()
                     .also { instance = it }
             }

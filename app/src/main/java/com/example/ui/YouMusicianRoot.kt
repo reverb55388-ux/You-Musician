@@ -2,6 +2,8 @@ package com.example.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -50,6 +52,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,8 +67,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
-import com.example.data.model.MediaType
 import com.example.data.model.TrackEntity
+import com.example.player.PlaybackDispatchResult
+import com.example.player.PlaybackRouter
+import kotlinx.coroutines.launch
 import com.example.ui.components.AddToPlaylistDialog
 import com.example.ui.components.CategoryPickerDialog
 import com.example.ui.components.DuplicateReviewDialog
@@ -107,8 +112,13 @@ fun YouMusicianRoot(
     val pluginRecords by viewModel.pluginRecords.collectAsStateWithLifecycle()
     val pluginErrorLogs by viewModel.pluginErrorLogs.collectAsStateWithLifecycle()
     val driveUiState by viewModel.driveUiState.collectAsStateWithLifecycle()
+    val youtubeUiState by viewModel.youtubeUiState.collectAsStateWithLifecycle()
+    val appleMusicUiState by viewModel.appleMusicUiState.collectAsStateWithLifecycle()
+    val spotifyUiState by viewModel.spotifyUiState.collectAsStateWithLifecycle()
+    val telegramChannels by viewModel.telegramChannels.collectAsStateWithLifecycle()
+    val coroutineScope = rememberCoroutineScope()
     var currentTab by remember { mutableStateOf(AppTab.HOME) }
-    var selectedSourceTab by remember { mutableStateOf(SourceTab.TELEGRAM) }
+    var selectedSourceTab by remember { mutableStateOf(SourceTab.OVERVIEW) }
     var selectedLibrarySection by remember { mutableStateOf(LibrarySubTab.ALL_MEDIA) }
     var showSettings by remember { mutableStateOf(false) }
     var showDuplicateDialog by remember { mutableStateOf(false) }
@@ -175,14 +185,28 @@ fun YouMusicianRoot(
     }
 
     val openMediaItem: (TrackEntity, List<TrackEntity>) -> Unit = { track, contextList ->
-        when (track.resolvedMediaType) {
-            MediaType.AUDIO, MediaType.VOICE -> viewModel.playTrack(track, contextList)
-            MediaType.MUSIC_VIDEO, MediaType.VIDEO -> {
+        when (val dispatch = PlaybackRouter.route(track, contextList)) {
+            is PlaybackDispatchResult.PlayAudioInExoPlayer -> viewModel.playTrack(dispatch.track, dispatch.queue)
+            is PlaybackDispatchResult.PlayVideoInExoPlayer -> {
                 viewModel.pauseAudioIfPlaying()
-                activeVideoTrack = track
+                activeVideoTrack = dispatch.track
             }
-            MediaType.IMAGE -> activeImageTrack = track
-            MediaType.OTHER -> trackForDetails = track
+            is PlaybackDispatchResult.OpenImageViewer -> activeImageTrack = dispatch.track
+            is PlaybackDispatchResult.ShowDetails -> trackForDetails = dispatch.track
+            is PlaybackDispatchResult.OpenedOfficialApp -> {
+                val opened = PlaybackRouter.launchOfficialUrl(context, dispatch.url)
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar(
+                        if (opened) "Opening in official ${dispatch.sourceLabel} app…"
+                        else "Unable to launch official ${dispatch.sourceLabel} link.",
+                    )
+                }
+            }
+            is PlaybackDispatchResult.Error -> {
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar(dispatch.message)
+                }
+            }
         }
     }
 
@@ -384,6 +408,10 @@ fun YouMusicianRoot(
                                 AppTab.CHANNEL -> ChannelScreen(
                                     uiState = uiState,
                                     driveState = driveUiState,
+                                    youtubeState = youtubeUiState,
+                                    appleMusicState = appleMusicUiState,
+                                    spotifyState = spotifyUiState,
+                                    telegramChannels = telegramChannels,
                                     selectedSourceTab = selectedSourceTab,
                                     onSelectSourceTab = { selectedSourceTab = it },
                                     bottomContentPadding = contentPadding,
@@ -393,6 +421,8 @@ fun YouMusicianRoot(
                                     onBatchImportJson = viewModel::importExistingChannelJson,
                                     onSyncNow = viewModel::syncTelegramChannel,
                                     onRetrySync = viewModel::retryTelegramSync,
+                                    onAddTelegramChannel = viewModel::addTelegramChannel,
+                                    onRemoveTelegramChannel = viewModel::removeTelegramChannel,
                                     onDriveConnect = {
                                         viewModel.startDriveConnect { intentSender ->
                                             driveAuthLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
@@ -402,9 +432,26 @@ fun YouMusicianRoot(
                                     onDriveBrowseFolder = { folderId, folderName ->
                                         viewModel.browseDriveFolder(folderId, folderName)
                                     },
+                                    onDriveFindYouMusicianFolder = viewModel::findYouMusicianDriveFolder,
                                     onDriveSyncCurrentFolder = { viewModel.syncCurrentDriveFolder() },
                                     onDriveSearchImport = { query -> viewModel.syncCurrentDriveFolder(query) },
                                     onDriveDisconnect = viewModel::disconnectGoogleDrive,
+                                    onYouTubeVerify = viewModel::verifyYouTubeKey,
+                                    onYouTubeSearchImport = viewModel::searchYouTubeMusic,
+                                    onYouTubeDisconnect = viewModel::disconnectYouTube,
+                                    onAppleMusicVerify = viewModel::verifyAppleMusic,
+                                    onAppleMusicSearchImport = viewModel::searchAppleMusic,
+                                    onAppleMusicDisconnect = viewModel::disconnectAppleMusic,
+                                    onSpotifyConnect = { clientId ->
+                                        viewModel.startSpotifyConnect(clientId) { authUrl ->
+                                            runCatching {
+                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)))
+                                            }
+                                        }
+                                    },
+                                    onSpotifySyncSaved = viewModel::syncSpotifySavedTracks,
+                                    onSpotifySearchImport = viewModel::searchSpotify,
+                                    onSpotifyDisconnect = viewModel::disconnectSpotify,
                                 )
 
                                 AppTab.PLUGINS -> PluginCenterScreen(
@@ -427,6 +474,11 @@ fun YouMusicianRoot(
                                         GoogleDriveConnectionStatus.NotConnected -> "Live: Not Connected"
                                     },
                                     driveConnected = driveUiState.connectionStatus is GoogleDriveConnectionStatus.Connected,
+                                    sourceStatuses = mapOf(
+                                        "source.youtube_music" to formatExternalPluginStatus(youtubeUiState),
+                                        "source.apple_music" to formatExternalPluginStatus(appleMusicUiState),
+                                        "source.spotify" to formatExternalPluginStatus(spotifyUiState),
+                                    ),
                                     bottomContentPadding = contentPadding,
                                     onInstallPlugin = viewModel::installPlugin,
                                     onToggleEnabled = viewModel::setPluginEnabled,
@@ -441,6 +493,18 @@ fun YouMusicianRoot(
                                             }
                                             "source.google_drive" -> {
                                                 selectedSourceTab = SourceTab.GOOGLE_DRIVE
+                                                currentTab = AppTab.CHANNEL
+                                            }
+                                            "source.youtube_music" -> {
+                                                selectedSourceTab = SourceTab.YOUTUBE_MUSIC
+                                                currentTab = AppTab.CHANNEL
+                                            }
+                                            "source.apple_music" -> {
+                                                selectedSourceTab = SourceTab.APPLE_MUSIC
+                                                currentTab = AppTab.CHANNEL
+                                            }
+                                            "source.spotify" -> {
+                                                selectedSourceTab = SourceTab.SPOTIFY
                                                 currentTab = AppTab.CHANNEL
                                             }
                                         }
@@ -582,4 +646,12 @@ fun YouMusicianRoot(
     trackForDetails?.let { track ->
         TrackDetailsDialog(track = track, onDismiss = { trackForDetails = null })
     }
+}
+
+private fun formatExternalPluginStatus(state: ExternalServiceUiState): Pair<String, Boolean> = when (val s = state.status) {
+    is ExternalServiceStatus.Connected -> "Live: Connected (${s.label})" to true
+    ExternalServiceStatus.Checking -> "Live: Verifying…" to false
+    is ExternalServiceStatus.SessionExpired -> "Live: Session Expired" to false
+    is ExternalServiceStatus.Error -> "Live: Error" to false
+    ExternalServiceStatus.NotConfigured -> "Live: Not Configured" to false
 }

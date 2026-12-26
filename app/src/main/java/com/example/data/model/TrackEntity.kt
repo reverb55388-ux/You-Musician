@@ -11,6 +11,8 @@ import androidx.room.PrimaryKey
         Index(value = ["telegramFileId"]),
         Index(value = ["telegramFileUniqueId"]),
         Index(value = ["driveFileId"]),
+        Index(value = ["externalTrackId"]),
+        Index(value = ["sourceType"]),
         Index(value = ["category"]),
         Index(value = ["isFavorite"]),
         Index(value = ["mediaType"]),
@@ -45,6 +47,10 @@ data class TrackEntity(
     val driveFolderId: String? = null,
     val driveFolderName: String? = null,
     val driveWebViewUrl: String? = null,
+    val externalTrackId: String? = null,
+    val externalPlaybackUrl: String? = null,
+    val availabilityStatus: String = TrackAvailability.AVAILABLE.name,
+    val sourceChannelId: String? = null,
     val contentHash: String,
     val metadataFingerprint: String,
     val fileSizeBytes: Long = 0L,
@@ -60,4 +66,11 @@ data class TrackEntity(
 ) {
     val resolvedMediaType: MediaType
         get() = MediaType.fromRaw(mediaType)
+
+    val resolvedSource: TrackSource
+        get() = TrackSource.fromRaw(sourceType)
+
+    val resolvedAvailability: TrackAvailability
+        get() = runCatching { TrackAvailability.valueOf(availabilityStatus) }
+            .getOrDefault(if (downloadable) TrackAvailability.AVAILABLE else TrackAvailability.EXCEEDS_LIMIT)
 }

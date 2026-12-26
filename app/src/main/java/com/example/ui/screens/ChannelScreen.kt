@@ -15,13 +15,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddToDrive
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudUpload
@@ -37,13 +40,12 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -63,21 +65,31 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.model.TelegramChannelEntity
 import com.example.network.VerificationCheckDto
 import com.example.ui.ConnectionStatus
+import com.example.ui.ExternalServiceUiState
 import com.example.ui.GoogleDriveUiState
 import com.example.ui.MainUiState
 import com.example.ui.components.FormatUtils
 
 enum class SourceTab(val label: String) {
+    OVERVIEW("All Sources"),
     TELEGRAM("Telegram"),
-    GOOGLE_DRIVE("Google Drive"),
+    GOOGLE_DRIVE("Drive"),
+    YOUTUBE_MUSIC("YouTube"),
+    APPLE_MUSIC("Apple"),
+    SPOTIFY("Spotify"),
 }
 
 @Composable
 fun ChannelScreen(
     uiState: MainUiState,
     driveState: GoogleDriveUiState,
+    youtubeState: ExternalServiceUiState,
+    appleMusicState: ExternalServiceUiState,
+    spotifyState: ExternalServiceUiState,
+    telegramChannels: List<TelegramChannelEntity>,
     selectedSourceTab: SourceTab,
     onSelectSourceTab: (SourceTab) -> Unit,
     bottomContentPadding: PaddingValues,
@@ -87,12 +99,25 @@ fun ChannelScreen(
     onBatchImportJson: (rawJson: String, onDone: (Boolean, String) -> Unit) -> Unit,
     onSyncNow: () -> Unit,
     onRetrySync: () -> Unit,
+    onAddTelegramChannel: (rawLink: String, label: String, onDone: (Boolean, String) -> Unit) -> Unit,
+    onRemoveTelegramChannel: (Long) -> Unit,
     onDriveConnect: () -> Unit,
     onDriveVerify: () -> Unit,
     onDriveBrowseFolder: (folderId: String, folderName: String) -> Unit,
+    onDriveFindYouMusicianFolder: () -> Unit,
     onDriveSyncCurrentFolder: () -> Unit,
     onDriveSearchImport: (String) -> Unit,
     onDriveDisconnect: () -> Unit,
+    onYouTubeVerify: (String) -> Unit,
+    onYouTubeSearchImport: (query: String, apiKeyOverride: String) -> Unit,
+    onYouTubeDisconnect: () -> Unit,
+    onAppleMusicVerify: (devToken: String, storefront: String) -> Unit,
+    onAppleMusicSearchImport: (term: String, storefront: String) -> Unit,
+    onAppleMusicDisconnect: () -> Unit,
+    onSpotifyConnect: (clientId: String) -> Unit,
+    onSpotifySyncSaved: () -> Unit,
+    onSpotifySearchImport: (String) -> Unit,
+    onSpotifyDisconnect: () -> Unit,
 ) {
     val context = LocalContext.current
     var backendUrlInput by remember(uiState.preferences.backendBaseUrl) {
@@ -103,7 +128,21 @@ fun ChannelScreen(
     }
     var validationError by remember { mutableStateOf<String?>(null) }
     var showBatchImportDialog by remember { mutableStateOf(false) }
+    var showAddChannelDialog by remember { mutableStateOf(false) }
     var driveSearchQuery by remember { mutableStateOf("") }
+    var ytApiKeyInput by remember(uiState.preferences.youtubeApiKey) {
+        mutableStateOf(uiState.preferences.youtubeApiKey)
+    }
+    var ytSearchQuery by remember { mutableStateOf("") }
+    var amDevTokenInput by remember { mutableStateOf("") }
+    var amStorefrontInput by remember(uiState.preferences.appleMusicStorefront) {
+        mutableStateOf(uiState.preferences.appleMusicStorefront)
+    }
+    var amSearchQuery by remember { mutableStateOf("") }
+    var spClientIdInput by remember(uiState.preferences.spotifyClientId) {
+        mutableStateOf(uiState.preferences.spotifyClientId)
+    }
+    var spSearchQuery by remember { mutableStateOf("") }
     val statusInfo = when (val s = uiState.connectionStatus) {
         is ConnectionStatus.Connected -> s.info
         is ConnectionStatus.NotVerified -> s.info
@@ -129,50 +168,57 @@ fun ChannelScreen(
         modifier = Modifier.fillMaxSize(),
     ) {
         item {
+            val (headerTitle, headerSub) = when (selectedSourceTab) {
+                SourceTab.OVERVIEW -> "CONNECTION CENTER" to "Manage all 5 independent music source plugins"
+                SourceTab.TELEGRAM -> "YOU MUSICIAN LIBRARY" to "Telegram source synced via @YouMusician_bot"
+                SourceTab.GOOGLE_DRIVE -> "GOOGLE DRIVE LIBRARY" to "Official Google Drive API v3 read-only plugin"
+                SourceTab.YOUTUBE_MUSIC -> "YOUTUBE MUSIC" to "Official YouTube Data API v3 • App handoff"
+                SourceTab.APPLE_MUSIC -> "APPLE MUSIC" to "Official REST API v1 catalog • App handoff"
+                SourceTab.SPOTIFY -> "SPOTIFY" to "OAuth 2.0 PKCE & Web API v1 • App handoff"
+            }
+            Text(text = headerTitle, style = MaterialTheme.typography.headlineLarge)
             Text(
-                text = if (selectedSourceTab == SourceTab.TELEGRAM) "YOU MUSICIAN LIBRARY" else "GOOGLE DRIVE LIBRARY",
-                style = MaterialTheme.typography.headlineLarge,
-            )
-            Text(
-                text = if (selectedSourceTab == SourceTab.TELEGRAM) {
-                    "Primary Telegram media source synced via @YouMusician_bot"
-                } else {
-                    "Official Google Drive API v3 read-only source plugin"
-                },
+                text = headerSub,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
 
         item {
-            SingleChoiceSegmentedButtonRow(
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth().testTag("source_tab_switcher"),
             ) {
-                SourceTab.entries.forEachIndexed { index, tab ->
-                    SegmentedButton(
+                items(SourceTab.entries) { tab ->
+                    FilterChip(
                         selected = selectedSourceTab == tab,
                         onClick = { onSelectSourceTab(tab) },
-                        shape = SegmentedButtonDefaults.itemShape(
-                            index = index,
-                            count = SourceTab.entries.size,
-                        ),
-                        icon = {
-                            if (tab == SourceTab.TELEGRAM) {
-                                Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
-                            } else {
-                                Icon(Icons.Filled.AddToDrive, contentDescription = null, modifier = Modifier.size(18.dp))
-                            }
-                        },
+                        label = { Text(tab.label, maxLines = 1) },
                         modifier = Modifier.testTag("source_tab_${tab.name.lowercase()}"),
-                    ) {
-                        Text(tab.label, maxLines = 1)
-                    }
+                    )
                 }
             }
         }
 
-        if (selectedSourceTab == SourceTab.GOOGLE_DRIVE) {
-            googleDriveSourceItems(
+        when (selectedSourceTab) {
+            SourceTab.OVERVIEW -> connectionCenterOverviewItems(
+                uiState = uiState,
+                driveState = driveState,
+                youtubeState = youtubeState,
+                appleMusicState = appleMusicState,
+                spotifyState = spotifyState,
+                telegramChannelCount = telegramChannels.size,
+                onOpenTab = onSelectSourceTab,
+                onSyncTelegram = onSyncNow,
+                onConnectDrive = onDriveConnect,
+                onDisconnectDrive = onDriveDisconnect,
+                onDisconnectYouTube = onYouTubeDisconnect,
+                onDisconnectAppleMusic = onAppleMusicDisconnect,
+                onSyncSpotify = onSpotifySyncSaved,
+                onDisconnectSpotify = onSpotifyDisconnect,
+            )
+
+            SourceTab.GOOGLE_DRIVE -> googleDriveSourceItems(
                 uiState = uiState,
                 driveState = driveState,
                 driveSearchQuery = driveSearchQuery,
@@ -180,11 +226,52 @@ fun ChannelScreen(
                 onConnectClick = onDriveConnect,
                 onVerifyClick = onDriveVerify,
                 onBrowseFolder = onDriveBrowseFolder,
+                onFindYouMusicianFolder = onDriveFindYouMusicianFolder,
                 onSyncCurrentFolder = onDriveSyncCurrentFolder,
                 onSearchDrive = { onDriveSearchImport(driveSearchQuery) },
                 onDisconnectClick = onDriveDisconnect,
             )
-        } else {
+
+            SourceTab.YOUTUBE_MUSIC -> youtubeMusicSourceItems(
+                uiState = uiState,
+                ytState = youtubeState,
+                apiKeyInput = ytApiKeyInput,
+                searchQuery = ytSearchQuery,
+                onApiKeyChange = { ytApiKeyInput = it },
+                onSearchQueryChange = { ytSearchQuery = it },
+                onVerifyKey = { onYouTubeVerify(ytApiKeyInput) },
+                onSearchAndImport = { onYouTubeSearchImport(ytSearchQuery, ytApiKeyInput) },
+                onDisconnect = onYouTubeDisconnect,
+            )
+
+            SourceTab.APPLE_MUSIC -> appleMusicSourceItems(
+                uiState = uiState,
+                amState = appleMusicState,
+                devTokenInput = amDevTokenInput,
+                storefrontInput = amStorefrontInput,
+                searchQuery = amSearchQuery,
+                onDevTokenChange = { amDevTokenInput = it },
+                onStorefrontChange = { amStorefrontInput = it },
+                onSearchQueryChange = { amSearchQuery = it },
+                onVerify = { onAppleMusicVerify(amDevTokenInput, amStorefrontInput) },
+                onSearchAndImport = { onAppleMusicSearchImport(amSearchQuery, amStorefrontInput) },
+                onDisconnect = onAppleMusicDisconnect,
+            )
+
+            SourceTab.SPOTIFY -> spotifySourceItems(
+                uiState = uiState,
+                spState = spotifyState,
+                clientIdInput = spClientIdInput,
+                searchQuery = spSearchQuery,
+                onClientIdChange = { spClientIdInput = it },
+                onSearchQueryChange = { spSearchQuery = it },
+                onConnectPkce = { onSpotifyConnect(spClientIdInput) },
+                onSyncSavedTracks = onSpotifySyncSaved,
+                onSearchAndImport = { onSpotifySearchImport(spSearchQuery) },
+                onDisconnect = onSpotifyDisconnect,
+            )
+
+            SourceTab.TELEGRAM -> {
         // Channel status & live metrics
         item {
             Card(
@@ -598,6 +685,78 @@ fun ChannelScreen(
             }
         }
 
+        // Authorized Multi-Channel List
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "Authorized Channels (${telegramChannels.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedButton(
+                            onClick = { showAddChannelDialog = true },
+                            modifier = Modifier.testTag("tg_add_channel_btn"),
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Add Channel")
+                        }
+                    }
+                    if (telegramChannels.isEmpty()) {
+                        Text(
+                            text = "Default channel: @YouMusicianLibrary. Add additional authorized public or private Telegram channels here (Bot admin access required).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        telegramChannels.forEach { ch ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${ch.title} ${if (ch.isPrivate) "(Private)" else "(Public)"}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                        )
+                                        Text(
+                                            text = ch.channelUrl,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        ch.lastError?.takeIf { it.isNotBlank() }?.let { guide ->
+                                            Text(
+                                                text = guide,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = Color(0xFFD97706),
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { onRemoveTelegramChannel(ch.id) },
+                                        modifier = Modifier.testTag("tg_remove_channel_${ch.id}"),
+                                    ) {
+                                        Icon(Icons.Filled.DeleteOutline, contentDescription = "Remove ${ch.title}", tint = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Sync History
         item {
             Text(
@@ -663,6 +822,7 @@ fun ChannelScreen(
             }
         }
         }
+        }
     }
 
     if (showBatchImportDialog) {
@@ -672,6 +832,72 @@ fun ChannelScreen(
             onDismiss = { showBatchImportDialog = false },
         )
     }
+
+    if (showAddChannelDialog) {
+        AddTelegramChannelDialog(
+            onSubmit = { url, label, onDone -> onAddTelegramChannel(url, label, onDone) },
+            onDismiss = { showAddChannelDialog = false },
+        )
+    }
+}
+
+@Composable
+private fun AddTelegramChannelDialog(
+    onSubmit: (String, String, (Boolean, String) -> Unit) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var link by remember { mutableStateOf("") }
+    var label by remember { mutableStateOf("") }
+    var feedback by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add Telegram Channel") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Enter a public link (https://t.me/ChannelName or @username) or private invite link. Note: an invite link alone never grants Bot API access — add @YouMusician_bot as Admin first.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = link,
+                    onValueChange = {
+                        link = it
+                        feedback = null
+                    },
+                    label = { Text("Channel URL or @username") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("tg_channel_link_input"),
+                )
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { label = it },
+                    label = { Text("Display Label (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("tg_channel_label_input"),
+                )
+                feedback?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = link.isNotBlank(),
+                onClick = {
+                    onSubmit(link, label) { ok, msg ->
+                        if (ok) onDismiss() else feedback = msg
+                    }
+                },
+                modifier = Modifier.testTag("tg_channel_submit_btn"),
+            ) {
+                Text("Add")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
 }
 
 @Composable

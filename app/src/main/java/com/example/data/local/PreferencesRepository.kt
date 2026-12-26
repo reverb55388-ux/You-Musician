@@ -36,11 +36,22 @@ data class AppPreferences(
     val driveSelectedFolderId: String = DEFAULT_DRIVE_FOLDER_ID,
     val driveSelectedFolderName: String = DEFAULT_DRIVE_FOLDER_NAME,
     val driveLastSyncedAt: String = "",
+    // Non-sensitive service configuration & display metadata only (OAuth tokens stay strictly in memory)
+    val youtubeApiKey: String = "",
+    val youtubeChannelOrQueryHint: String = "",
+    val youtubeLastSyncedAt: String = "",
+    val appleMusicStorefront: String = DEFAULT_APPLE_STOREFRONT,
+    val appleMusicLastSyncedAt: String = "",
+    val spotifyClientId: String = "",
+    val spotifyAccountDisplayName: String = "",
+    val spotifyAccountProduct: String = "",
+    val spotifyLastSyncedAt: String = "",
 ) {
     companion object {
         const val DEFAULT_CHANNEL_INVITE = "https://t.me/YouMusicianLibrary"
         const val DEFAULT_DRIVE_FOLDER_ID = "root"
         const val DEFAULT_DRIVE_FOLDER_NAME = "My Drive"
+        const val DEFAULT_APPLE_STOREFRONT = "us"
     }
 }
 
@@ -62,6 +73,15 @@ class PreferencesRepository(private val context: Context) {
         val DRIVE_FOLDER_ID = stringPreferencesKey("drive_selected_folder_id")
         val DRIVE_FOLDER_NAME = stringPreferencesKey("drive_selected_folder_name")
         val DRIVE_LAST_SYNCED_AT = stringPreferencesKey("drive_last_synced_at")
+        val YOUTUBE_API_KEY = stringPreferencesKey("youtube_api_key")
+        val YOUTUBE_HINT = stringPreferencesKey("youtube_query_hint")
+        val YOUTUBE_LAST_SYNCED_AT = stringPreferencesKey("youtube_last_synced_at")
+        val APPLE_STOREFRONT = stringPreferencesKey("apple_music_storefront")
+        val APPLE_LAST_SYNCED_AT = stringPreferencesKey("apple_music_last_synced_at")
+        val SPOTIFY_CLIENT_ID = stringPreferencesKey("spotify_client_id")
+        val SPOTIFY_DISPLAY_NAME = stringPreferencesKey("spotify_display_name")
+        val SPOTIFY_PRODUCT = stringPreferencesKey("spotify_account_product")
+        val SPOTIFY_LAST_SYNCED_AT = stringPreferencesKey("spotify_last_synced_at")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.youMusicianDataStore.data.map { prefs ->
@@ -93,6 +113,17 @@ class PreferencesRepository(private val context: Context) {
                 ?.takeIf { it.isNotBlank() }
                 ?: AppPreferences.DEFAULT_DRIVE_FOLDER_NAME,
             driveLastSyncedAt = prefs[Keys.DRIVE_LAST_SYNCED_AT].orEmpty(),
+            youtubeApiKey = prefs[Keys.YOUTUBE_API_KEY].orEmpty(),
+            youtubeChannelOrQueryHint = prefs[Keys.YOUTUBE_HINT].orEmpty(),
+            youtubeLastSyncedAt = prefs[Keys.YOUTUBE_LAST_SYNCED_AT].orEmpty(),
+            appleMusicStorefront = prefs[Keys.APPLE_STOREFRONT]
+                ?.takeIf { it.isNotBlank() }
+                ?: AppPreferences.DEFAULT_APPLE_STOREFRONT,
+            appleMusicLastSyncedAt = prefs[Keys.APPLE_LAST_SYNCED_AT].orEmpty(),
+            spotifyClientId = prefs[Keys.SPOTIFY_CLIENT_ID].orEmpty(),
+            spotifyAccountDisplayName = prefs[Keys.SPOTIFY_DISPLAY_NAME].orEmpty(),
+            spotifyAccountProduct = prefs[Keys.SPOTIFY_PRODUCT].orEmpty(),
+            spotifyLastSyncedAt = prefs[Keys.SPOTIFY_LAST_SYNCED_AT].orEmpty(),
         )
     }
 
@@ -165,6 +196,63 @@ class PreferencesRepository(private val context: Context) {
             it[Keys.DRIVE_FOLDER_ID] = AppPreferences.DEFAULT_DRIVE_FOLDER_ID
             it[Keys.DRIVE_FOLDER_NAME] = AppPreferences.DEFAULT_DRIVE_FOLDER_NAME
             it[Keys.DRIVE_LAST_SYNCED_AT] = ""
+        }
+    }
+
+    suspend fun setYouTubeConfig(apiKey: String, hint: String) {
+        context.youMusicianDataStore.edit {
+            it[Keys.YOUTUBE_API_KEY] = apiKey.trim()
+            it[Keys.YOUTUBE_HINT] = hint.trim()
+        }
+    }
+
+    suspend fun setYouTubeLastSyncedAt(isoTimestamp: String) {
+        context.youMusicianDataStore.edit { it[Keys.YOUTUBE_LAST_SYNCED_AT] = isoTimestamp.trim() }
+    }
+
+    suspend fun clearYouTubeConfig() {
+        context.youMusicianDataStore.edit {
+            it[Keys.YOUTUBE_API_KEY] = ""
+            it[Keys.YOUTUBE_LAST_SYNCED_AT] = ""
+        }
+    }
+
+    suspend fun setAppleMusicStorefront(storefront: String) {
+        context.youMusicianDataStore.edit {
+            it[Keys.APPLE_STOREFRONT] = storefront.trim().lowercase().ifBlank { AppPreferences.DEFAULT_APPLE_STOREFRONT }
+        }
+    }
+
+    suspend fun setAppleMusicLastSyncedAt(isoTimestamp: String) {
+        context.youMusicianDataStore.edit { it[Keys.APPLE_LAST_SYNCED_AT] = isoTimestamp.trim() }
+    }
+
+    suspend fun clearAppleMusic() {
+        context.youMusicianDataStore.edit {
+            it[Keys.APPLE_LAST_SYNCED_AT] = ""
+        }
+    }
+
+    suspend fun setSpotifyClientId(clientId: String) {
+        context.youMusicianDataStore.edit { it[Keys.SPOTIFY_CLIENT_ID] = clientId.trim() }
+    }
+
+    suspend fun setSpotifyAccount(displayName: String, product: String) {
+        context.youMusicianDataStore.edit {
+            it[Keys.SPOTIFY_DISPLAY_NAME] = displayName.trim()
+            it[Keys.SPOTIFY_PRODUCT] = product.trim()
+        }
+    }
+
+    suspend fun setSpotifyLastSyncedAt(isoTimestamp: String) {
+        context.youMusicianDataStore.edit { it[Keys.SPOTIFY_LAST_SYNCED_AT] = isoTimestamp.trim() }
+    }
+
+    suspend fun clearSpotifyAccount() {
+        context.youMusicianDataStore.edit {
+            it[Keys.SPOTIFY_DISPLAY_NAME] = ""
+            it[Keys.SPOTIFY_PRODUCT] = ""
+            it[Keys.SPOTIFY_LAST_SYNCED_AT] = ""
         }
     }
 }

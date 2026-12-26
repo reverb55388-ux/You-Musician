@@ -6,10 +6,31 @@ enum class ThemeMode(val label: String) {
     LIGHT("Light"),
 }
 
-enum class TrackSource(val label: String) {
-    LOCAL("Device"),
-    TELEGRAM("Telegram"),
-    GOOGLE_DRIVE("Google Drive"),
+enum class TrackSource(val label: String, val shortBadge: String) {
+    LOCAL("Device", "LOCAL"),
+    TELEGRAM("Telegram", "TG"),
+    GOOGLE_DRIVE("Google Drive", "DRIVE"),
+    YOUTUBE_MUSIC("YouTube Music", "YT"),
+    APPLE_MUSIC("Apple Music", "APPLE"),
+    SPOTIFY("Spotify", "SPOTIFY");
+
+    val supportsDirectExoPlayer: Boolean
+        get() = this == LOCAL || this == TELEGRAM || this == GOOGLE_DRIVE
+
+    companion object {
+        fun fromRaw(raw: String?): TrackSource {
+            val upper = raw?.trim()?.uppercase().orEmpty()
+            return entries.firstOrNull { it.name == upper } ?: LOCAL
+        }
+    }
+}
+
+enum class TrackAvailability(val label: String) {
+    AVAILABLE("Available"),
+    EXTERNAL_APP_REQUIRED("Official App"),
+    UNAVAILABLE("Unavailable"),
+    PREMIUM_REQUIRED("Premium Needed"),
+    EXCEEDS_LIMIT("Open in Telegram"),
 }
 
 enum class MediaType(val label: String, val shortBadge: String) {

@@ -88,6 +88,7 @@ import com.example.data.model.ImportReport
 import com.example.data.model.MediaType
 import com.example.data.model.MusicCategories
 import com.example.data.model.PlaylistWithTracks
+import com.example.data.model.TrackAvailability
 import com.example.data.model.TrackEntity
 import com.example.data.model.TrackSource
 
@@ -204,17 +205,25 @@ fun TrackRow(
                 ) {
                     SourceBadge(sourceType = track.sourceType)
                     MediaTypeBadge(mediaType = track.resolvedMediaType)
-                    if (!track.downloadable) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.errorContainer,
-                        ) {
-                            Text(
-                                text = "20MB+",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
-                            )
+                    when (val avail = track.resolvedAvailability) {
+                        TrackAvailability.EXTERNAL_APP_REQUIRED -> AvailabilityBadge(
+                            label = "Official App",
+                            isError = false,
+                        )
+                        TrackAvailability.PREMIUM_REQUIRED -> AvailabilityBadge(
+                            label = "Premium Needed",
+                            isError = false,
+                        )
+                        TrackAvailability.UNAVAILABLE -> AvailabilityBadge(
+                            label = "Unavailable",
+                            isError = true,
+                        )
+                        TrackAvailability.EXCEEDS_LIMIT -> AvailabilityBadge(
+                            label = "20MB+",
+                            isError = true,
+                        )
+                        TrackAvailability.AVAILABLE -> if (!track.downloadable) {
+                            AvailabilityBadge(label = "20MB+", isError = true)
                         }
                     }
                     if (track.durationMs > 0L) {
@@ -325,6 +334,21 @@ fun TrackRow(
 }
 
 @Composable
+private fun AvailabilityBadge(label: String, isError: Boolean) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = if (isError) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.tertiaryContainer,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = if (isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onTertiaryContainer,
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+        )
+    }
+}
+
+@Composable
 fun SourceBadge(sourceType: String) {
     val (label, bg, fg) = when (sourceType) {
         TrackSource.TELEGRAM.name -> Triple(
@@ -336,6 +360,21 @@ fun SourceBadge(sourceType: String) {
             "DRIVE",
             MaterialTheme.colorScheme.primaryContainer,
             MaterialTheme.colorScheme.onPrimaryContainer,
+        )
+        TrackSource.YOUTUBE_MUSIC.name -> Triple(
+            "YT",
+            MaterialTheme.colorScheme.errorContainer,
+            MaterialTheme.colorScheme.onErrorContainer,
+        )
+        TrackSource.APPLE_MUSIC.name -> Triple(
+            "APPLE",
+            MaterialTheme.colorScheme.tertiaryContainer,
+            MaterialTheme.colorScheme.onTertiaryContainer,
+        )
+        TrackSource.SPOTIFY.name -> Triple(
+            "SPOTIFY",
+            androidx.compose.ui.graphics.Color(0xFF1DB954).copy(alpha = 0.2f),
+            MaterialTheme.colorScheme.onSurface,
         )
         else -> Triple(
             "LOCAL",
@@ -837,6 +876,20 @@ fun TrackDetailsDialog(
                         Icon(Icons.AutoMirrored.Filled.OpenInNew, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Open in Google Drive")
+                    }
+                }
+                if (!track.externalPlaybackUrl.isNullOrBlank() && !track.resolvedSource.supportsDirectExoPlayer) {
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(track.externalPlaybackUrl)))
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open in ${track.resolvedSource.label}")
                     }
                 }
             }

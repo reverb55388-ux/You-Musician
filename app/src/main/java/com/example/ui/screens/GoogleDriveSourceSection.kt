@@ -67,6 +67,7 @@ fun LazyListScope.googleDriveSourceItems(
     onConnectClick: () -> Unit,
     onVerifyClick: () -> Unit,
     onBrowseFolder: (folderId: String, folderName: String) -> Unit,
+    onFindYouMusicianFolder: () -> Unit,
     onSyncCurrentFolder: () -> Unit,
     onSearchDrive: () -> Unit,
     onDisconnectClick: () -> Unit,
@@ -202,7 +203,26 @@ fun LazyListScope.googleDriveSourceItems(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Browse Authorized Folders", style = MaterialTheme.typography.titleMedium)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            "Browse Authorized Folders",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedButton(
+                            onClick = onFindYouMusicianFolder,
+                            enabled = !driveState.isLoadingFolders,
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("drive_find_ym_folder_btn"),
+                        ) {
+                            Icon(Icons.Filled.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("YOU MUSICIAN", maxLines = 1)
+                        }
+                    }
 
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(driveState.breadcrumbs, key = { it.id }) { crumb ->

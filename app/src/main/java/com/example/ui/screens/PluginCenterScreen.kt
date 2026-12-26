@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddToDrive
+import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.CloudSync
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -91,6 +93,7 @@ fun PluginCenterScreen(
     telegramConnected: Boolean,
     driveStatusLabel: String,
     driveConnected: Boolean,
+    sourceStatuses: Map<String, Pair<String, Boolean>> = emptyMap(),
     bottomContentPadding: PaddingValues,
     onInstallPlugin: (String, Set<PluginPermission>) -> Unit,
     onToggleEnabled: (String, Boolean) -> Unit,
@@ -282,7 +285,7 @@ fun PluginCenterScreen(
                     val (liveLabel, liveOk) = when (record.manifest.id) {
                         "source.telegram_library" -> telegramStatusLabel to telegramConnected
                         "source.google_drive" -> driveStatusLabel to driveConnected
-                        else -> null to false
+                        else -> sourceStatuses[record.manifest.id] ?: (null to false)
                     }
                     PluginStoreCard(
                         record = record,
@@ -436,6 +439,9 @@ private fun PluginStoreCard(
     val cardIcon = when (m.id) {
         "source.google_drive" -> Icons.Filled.AddToDrive
         "source.telegram_library" -> Icons.Filled.CloudSync
+        "source.youtube_music" -> Icons.Filled.PlayCircle
+        "source.apple_music" -> Icons.Filled.Album
+        "source.spotify" -> Icons.Filled.GraphicEq
         else -> capabilityIcon(primaryCap)
     }
 

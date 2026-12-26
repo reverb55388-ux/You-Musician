@@ -17,6 +17,9 @@ object BuiltInPlugins {
     fun all(): List<YouMusicianPlugin> = listOf(
         SourcePlugins.TelegramLibrarySourcePlugin(),
         SourcePlugins.GoogleDriveLibrarySourcePlugin(),
+        SourcePlugins.YouTubeMusicSourcePlugin(),
+        SourcePlugins.AppleMusicSourcePlugin(),
+        SourcePlugins.SpotifySourcePlugin(),
         StudioEqPlugin(),
         CinemaVideoPlugin(),
         SmartLibraryShelvesPlugin(),

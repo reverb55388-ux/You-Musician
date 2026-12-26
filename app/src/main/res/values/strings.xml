@@ -23,7 +23,7 @@
     <string name="action_close">Close</string>
 
     <string name="empty_library_title">Your Studio Is Ready</string>
-    <string name="empty_library_subtitle">Import audio, videos, or images from your device, sync @YouMusicianLibrary on Telegram, or connect your Google Drive (read-only).</string>
+    <string name="empty_library_subtitle">Import device media or connect Telegram, Google Drive, YouTube Music, Apple Music, or Spotify from Sources.</string>
 
     <string name="notification_channel_name">Music Playback</string>
     <string name="notification_channel_desc">Background audio controls for You Musician</string>

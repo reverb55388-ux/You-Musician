@@ -31,6 +31,9 @@ enum class PluginPermission(val label: String, val description: String, val risk
     MEDIA_SESSION_CONTROLS("Media Controls", "Customize lock-screen and headset skip actions.", PluginPermissionRisk.MEDIUM),
     REMOTE_CHANNEL_PROXY("Telegram Channel Proxy", "Connect via your HTTPS backend proxy (no Bot Token in APK).", PluginPermissionRisk.SENSITIVE),
     GOOGLE_DRIVE_READ("Google Drive Read-Only", "Browse folders and stream audio/video via OAuth 2.0 (drive.readonly).", PluginPermissionRisk.SENSITIVE),
+    YOUTUBE_DATA_READ("YouTube Data API v3", "Search public YouTube music metadata and open official YouTube/YouTube Music playback.", PluginPermissionRisk.MEDIUM),
+    APPLE_MUSIC_CATALOG("Apple Music Catalog", "Browse MusicKit catalog metadata via Developer Token and open official Apple Music playback.", PluginPermissionRisk.SENSITIVE),
+    SPOTIFY_API_PKCE("Spotify Web API (PKCE)", "Authorize via OAuth 2.0 PKCE for metadata/playlists and open official Spotify playback.", PluginPermissionRisk.SENSITIVE),
 }
 
 enum class PluginTrustLevel(val label: String) {
